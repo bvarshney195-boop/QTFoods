@@ -2,6 +2,13 @@ import type { ScreenDefinition } from '../types/screen';
 
 export const screenRegistry: ScreenDefinition[] = [
   {
+    "code": "EXCEL-CENTRE",
+    "title": "Excel Centre",
+    "area": "Foundation / Admin",
+    "batch": "P0",
+    "description": "Controlled Excel templates, validation and permission-scoped import/export workspace."
+  },
+  {
     "code": "ACC-LOGIN",
     "title": "Secure Sign In",
     "area": "Foundation / Admin",

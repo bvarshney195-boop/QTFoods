@@ -6,6 +6,7 @@ use App\Modules\Foundation\Application\SessionService;
 use App\Modules\Foundation\Domain\User;
 use App\Modules\MasterData\Application\PartyService;
 use App\Shared\Visibility\OperationalVisibilityScope;
+use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
@@ -329,7 +330,7 @@ final class ExperienceController
             ->orderBy('role_code')->get(['party_id', 'role_code'])->groupBy('party_id');
         $contacts = $partyIds === [] ? collect() : DB::table('party_contacts')
             ->where('company_id', $context['company_id'])->whereIn('party_id', $partyIds)
-            ->orderByDesc('is_primary')->orderBy('name')->get(['party_id', 'name', 'job_title', 'department', 'email', 'phone', 'mobile'])->groupBy('party_id');
+            ->orderByDesc('is_primary')->orderBy('name')->get(['party_id', 'name', 'job_title', 'department', 'email', 'phone', 'mobile', 'is_primary'])->groupBy('party_id');
         $addresses = $partyIds === [] ? collect() : DB::table('party_addresses')
             ->where('company_id', $context['company_id'])->whereIn('party_id', $partyIds)
             ->orderByDesc('is_primary')->orderBy('address_type')->get()->groupBy('party_id');
@@ -407,7 +408,7 @@ final class ExperienceController
             }
         } else {
             try {
-                $reader = IOFactory::createReaderForFile($file->getRealPath());
+                $reader = IOFactory::createReader($extension === 'xls' ? 'Xls' : 'Xlsx');
                 $reader->setReadDataOnly(true);
                 $spreadsheet = $reader->load($file->getRealPath());
                 $matrix = $spreadsheet->getActiveSheet()->toArray('', false, true, false);
@@ -480,7 +481,7 @@ final class ExperienceController
         ][$value] ?? $value;
     }
 
-    private function insertPartyChildren(string $partyId, string $companyId, array $row, CarbonImmutable $now): void
+    private function insertPartyChildren(string $partyId, string $companyId, array $row, Carbon $now): void
     {
         $addressLine = $this->nullable($row['address_line_1'] ?? null);
         if ($addressLine !== null) {
@@ -524,8 +525,12 @@ final class ExperienceController
         $value = trim((string) ($value ?? ''));
         if ($value === '') return null;
         foreach (['Y-m-d', 'd-m-Y', 'd/m/Y', 'm/d/Y'] as $format) {
-            $date = CarbonImmutable::createFromFormat($format, $value);
-            if ($date !== false) return $date->toDateString();
+            try {
+                $date = CarbonImmutable::createFromFormat($format, $value);
+                if ($date !== false && $date->format($format) === $value) return $date->toDateString();
+            } catch (\Throwable) {
+                continue;
+            }
         }
         return $value;
     }

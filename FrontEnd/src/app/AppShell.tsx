@@ -29,11 +29,12 @@ type AppShellProps = {
 };
 
 export default function AppShell({ session, onChooseContext, onLogout }: AppShellProps) {
+  const excelCentreEnabled = import.meta.env.VITE_EXCEL_CENTRE_ENABLED === 'true';
   const allowedKey = session.allowed_screens.join('|');
   const allowedScreens = useMemo(() => new Set(session.allowed_screens), [allowedKey]);
   const navigation = useMemo(
-    () => screenRegistry.filter((screen) => allowedScreens.has(screen.code) && !screen.code.startsWith('ACC-')),
-    [allowedScreens]
+    () => screenRegistry.filter((screen) => allowedScreens.has(screen.code) && !screen.code.startsWith('ACC-') && (screen.code !== 'EXCEL-CENTRE' || excelCentreEnabled)),
+    [allowedScreens, excelCentreEnabled]
   );
   const defaultCode = allowedScreens.has('WRK-HOME') ? 'WRK-HOME' : navigation[0]?.code;
   const [screenCode, setScreenCode] = useState(defaultCode ?? '');
@@ -115,7 +116,7 @@ export default function AppShell({ session, onChooseContext, onLogout }: AppShel
     const syncHash = () => {
       const route = window.location.hash.replace(/^#/, '');
       const requested = route.split('?', 1)[0];
-      const permitted = Boolean(requested && requested in pageMap && allowedScreens.has(requested));
+      const permitted = Boolean(requested && requested in pageMap && allowedScreens.has(requested) && (requested !== 'EXCEL-CENTRE' || excelCentreEnabled));
       const resolved = permitted ? requested : defaultCode;
 
       setScreenCode(resolved ?? '');
@@ -129,7 +130,7 @@ export default function AppShell({ session, onChooseContext, onLogout }: AppShel
     syncHash();
     window.addEventListener('hashchange', syncHash);
     return () => window.removeEventListener('hashchange', syncHash);
-  }, [allowedScreens, defaultCode]);
+  }, [allowedScreens, defaultCode, excelCentreEnabled]);
 
   const current = navigation.find((screen) => screen.code === screenCode);
   const CurrentPage = current ? pageMap[current.code as keyof typeof pageMap] : null;
@@ -228,7 +229,7 @@ export default function AppShell({ session, onChooseContext, onLogout }: AppShel
               })}</div>}
               {recent.length > 0 && <div><span className="smart-navigation-title"><b>Recent</b><button type="button" aria-label="Dismiss recent pages" title="Dismiss recent pages" onClick={() => { setRecent([]); localStorage.removeItem('qtfoods:recent-screens'); }}>×</button></span>{recent.filter((code) => allowedScreens.has(code) && !favourites.includes(code)).slice(0, 3).map((code) => {
                 const item = navigation.find((screen) => screen.code === code);
-                return item ? <button type="button" key={code} onClick={() => go(code)}><NavIcon area={item.area} />{screenLabel(code, item.title)}</button> : null;
+                return item ? <button type="button" key={code} onClick={() => go(code)}><NavIcon area={item.area} code={item.code} />{screenLabel(code, item.title)}</button> : null;
               })}</div>}
             </section>
           )}
@@ -243,7 +244,7 @@ export default function AppShell({ session, onChooseContext, onLogout }: AppShel
                 </button>
                 {expanded && <div className="nav-group-items">{items.map((item) => (
                   <button key={item.code} data-screen-code={item.code} aria-label={screenLabel(item.code, item.title)} className={item.code === current?.code ? 'active' : ''} aria-current={item.code === current?.code ? 'page' : undefined} onClick={() => go(item.code)}>
-                    <NavIcon area={item.area} /><span>{screenLabel(item.code, item.title)}</span>
+                    <NavIcon area={item.area} code={item.code} /><span>{screenLabel(item.code, item.title)}</span>
                   </button>
                 ))}</div>}
               </section>
@@ -306,8 +307,10 @@ function initials(name: string): string {
   return name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
 }
 
-function NavIcon({ area }: { area: string }) {
-  const path = area.includes('Finance')
+function NavIcon({ area, code }: { area: string; code?: string }) {
+  const path = code === 'EXCEL-CENTRE'
+    ? 'M5 3h10l4 4v14H5V3Zm10 0v5h4M8 12h8M8 16h8M8 8h2'
+    : area.includes('Finance')
     ? 'M4 18h16M6 15h12M7 15V8m5 7V8m5 7V8M5 8h14l-7-4-7 4Z'
     : area.includes('Manufacturing')
       ? 'M4 19V9l5 3V8l5 3V5h6v14H4Zm3-3h2m3 0h2m3 0h1'
