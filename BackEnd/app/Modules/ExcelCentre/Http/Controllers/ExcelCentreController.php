@@ -68,16 +68,35 @@ final class ExcelCentreController
         abort_unless($template !== null, SymfonyResponse::HTTP_NOT_FOUND);
 
         $spreadsheet = new Spreadsheet();
-        $sheet = $spreadsheet->getActiveSheet();
-        $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $template['name']), 0, 31));
-        foreach ($template['headers'] as $column => $header) {
-            $cell = $sheet->getCellByColumnAndRow($column + 1, 1);
-            $cell->setValueExplicit($header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
-            $cell->getStyle()->getFont()->setBold(true);
+        if ($template['key'] === 'all_erp_data_formats') {
+            $permissions = $this->sessions->permissions(request()->user(), request());
+            $spreadsheet->removeSheetByIndex(0);
+            foreach (ExcelTemplateRegistry::all() as $candidate) {
+                if ($candidate['key'] === 'all_erp_data_formats' || ! $this->hasTemplatePermissions($candidate, $permissions)) continue;
+                $sheet = $spreadsheet->createSheet();
+                $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $candidate['name']), 0, 31));
+                foreach ($candidate['headers'] as $column => $header) {
+                    $cell = $sheet->getCellByColumnAndRow($column + 1, 1);
+                    $cell->setValueExplicit($header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+                    $cell->getStyle()->getFont()->setBold(true);
+                }
+                $sheet->freezePane('A2');
+                $sheet->getRowDimension(1)->setRowHeight(30);
+                $sheet->getStyle('A1:'.$sheet->getHighestColumn().'1')->getAlignment()->setWrapText(true);
+            }
+            abort_if($spreadsheet->getSheetCount() === 0, SymfonyResponse::HTTP_FORBIDDEN, 'No permitted Excel formats are available for the consolidated workbook.');
+        } else {
+            $sheet = $spreadsheet->getActiveSheet();
+            $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $template['name']), 0, 31));
+            foreach ($template['headers'] as $column => $header) {
+                $cell = $sheet->getCellByColumnAndRow($column + 1, 1);
+                $cell->setValueExplicit($header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+                $cell->getStyle()->getFont()->setBold(true);
+            }
+            $sheet->freezePane('A2');
+            $sheet->getRowDimension(1)->setRowHeight(30);
+            $sheet->getStyle('A1:'.$sheet->getHighestColumn().'1')->getAlignment()->setWrapText(true);
         }
-        $sheet->freezePane('A2');
-        $sheet->getRowDimension(1)->setRowHeight(30);
-        $sheet->getStyle('A1:'.$sheet->getHighestColumn().'1')->getAlignment()->setWrapText(true);
         $path = tempnam(sys_get_temp_dir(), 'qt_excel_template_');
         (new Xlsx($spreadsheet))->save($path);
         $spreadsheet->disconnectWorksheets();
@@ -85,6 +104,11 @@ final class ExcelCentreController
         return response()->download($path, $template['filename'], [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         ])->deleteFileAfterSend(true);
+    }
+
+    private function hasTemplatePermissions(array $template, array $permissions): bool
+    {
+        return collect($template['required_permissions'])->every(fn (string $permission): bool => in_array($permission, $permissions, true));
     }
 
     public function preview(Request $request): array
