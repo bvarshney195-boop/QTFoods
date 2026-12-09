@@ -7,11 +7,17 @@ use App\Modules\Foundation\Application\SessionService;
 use App\Modules\MasterData\Application\PartyService;
 use App\Modules\MasterData\Application\ProductMasterService;
 use App\Modules\Procurement\Application\PurchaseRequisitionService;
+use App\Modules\Procurement\Application\PurchaseOrderService;
+use App\Modules\Procurement\Application\InboundProcurementService;
 use App\Modules\Finance\Application\FinanceOperationsService;
 use App\Modules\Finance\Application\AccountsPayableService;
 use App\Modules\Finance\Application\FinanceSupplementService;
 use App\Modules\Sales\Application\OrderToCashService;
 use App\Modules\Inventory\Application\InventoryOperationService;
+use App\Modules\Manufacturing\Application\ManufacturingPlanningService;
+use App\Modules\Manufacturing\Application\ManufacturingExecutionService;
+use App\Modules\Manufacturing\Application\ManufacturingQualityService;
+use App\Modules\Manufacturing\Application\ManufacturingTraceCostService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Http\Request;
@@ -30,11 +36,17 @@ final class ExcelCentreController
         private readonly PartyService $partyService,
         private readonly ProductMasterService $productMasterService,
         private readonly PurchaseRequisitionService $purchaseRequisitionService,
+        private readonly PurchaseOrderService $purchaseOrderService,
+        private readonly InboundProcurementService $inboundProcurementService,
         private readonly FinanceOperationsService $financeOperationsService,
         private readonly AccountsPayableService $accountsPayableService,
         private readonly FinanceSupplementService $financeSupplementService,
         private readonly OrderToCashService $orderToCashService,
         private readonly InventoryOperationService $inventoryOperationService,
+        private readonly ManufacturingPlanningService $manufacturingPlanningService,
+        private readonly ManufacturingExecutionService $manufacturingExecutionService,
+        private readonly ManufacturingQualityService $manufacturingQualityService,
+        private readonly ManufacturingTraceCostService $manufacturingTraceCostService,
         private readonly SessionService $sessions,
     ) {}
 
@@ -111,6 +123,9 @@ final class ExcelCentreController
             if ($template['key'] === '10_purchase_requisition') $issues = array_merge($issues, $this->validateRequisitionRow($row, $worksheet->getTitle(), $rowNumber));
             if (in_array($template['key'], ['28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true)) $issues = array_merge($issues, $this->validateFinanceRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
             if ($template['key'] === '22_sales_leads') $issues = array_merge($issues, $this->validateLeadRow($row, $worksheet->getTitle(), $rowNumber));
+            if (in_array($template['key'], ['23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments'], true)) $issues = array_merge($issues, $this->validateSalesTransactionRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
+            if (in_array($template['key'], ['18_demand_plan', '19_production_orders', '20_packing', '21_production_cost'], true)) $issues = array_merge($issues, $this->validateManufacturingRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
+            if (in_array($template['key'], ['11_purchase_orders', '12_gate_entry', '13_grn'], true)) $issues = array_merge($issues, $this->validateProcurementRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
             if (in_array($template['key'], ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $issues = array_merge($issues, $this->validateInventoryRow($template['key'], $row, $context, $worksheet->getTitle(), $rowNumber));
             }
             $totalRows = count($rows);
@@ -159,7 +174,7 @@ final class ExcelCentreController
             abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
-            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '22_sales_leads', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '11_purchase_orders', '12_gate_entry', '13_grn', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '18_demand_plan', '19_production_orders', '20_packing', '21_production_cost', '22_sales_leads', '23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
             $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
             if ($batch->template_key === '10_purchase_requisition') $rows = $this->groupRows($rows, 'Requisition number *');
             if ($batch->template_key === '07_price_list') $rows = $this->groupRows($rows, 'List Number *');
@@ -169,6 +184,14 @@ final class ExcelCentreController
             if ($batch->template_key === '27_payment_proposals') $rows = $this->groupRows($rows, 'Proposal number *');
             if ($batch->template_key === '35_opening_balances') $rows = $this->groupRows($rows, 'Batch Number *');
             if ($batch->template_key === '36_historical_import') $rows = $this->groupRows($rows, 'Batch Number *');
+            if ($batch->template_key === '23_sales_orders') $rows = $this->groupRows($rows, 'Order Number *');
+            if ($batch->template_key === '23b_dispatch_delivery_pod') $rows = $this->groupRows($rows, 'Shipment Number *');
+            if ($batch->template_key === '24_returns_claims') $rows = $this->groupRows($rows, 'Claim Number *');
+            if ($batch->template_key === '25_customer_payments') $rows = $this->groupRows($rows, 'Receipt Number *');
+            if ($batch->template_key === '18_demand_plan') $rows = $this->groupRows($rows, 'Plan number *');
+            if ($batch->template_key === '21_production_cost') $rows = $this->groupRows($rows, 'Cost number *');
+            if ($batch->template_key === '11_purchase_orders') $rows = $this->groupRows($rows, 'Purchase-order number *');
+            if ($batch->template_key === '13_grn') $rows = $this->groupRows($rows, 'GRN number *');
             if ($batch->template_key === '29_expenses') $rows = $this->groupRows($rows, 'Expense Number *');
             if (in_array($batch->template_key, ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $rows = $this->groupRows($rows, 'Operation number *');
             $created = [];
@@ -198,6 +221,32 @@ final class ExcelCentreController
                         $data = $this->payablesData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $batch->template_key === '26_supplier_invoices' ? $this->accountsPayableService->createInvoice($data) : $this->accountsPayableService->createProposal($data);
                         $created[] = ['type' => $batch->template_key === '26_supplier_invoices' ? 'payable_invoice' : 'payment_proposal', 'id' => $result['id'] ?? null, 'code' => $data['ap_number'] ?? $data['proposal_number']];
+                    } elseif (in_array($batch->template_key, ['23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments'], true)) {
+                        $data = $this->salesTransactionData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = match ($batch->template_key) {
+                            '23_sales_orders' => $this->orderToCashService->createOrder($data),
+                            '23b_dispatch_delivery_pod' => $this->orderToCashService->createShipment($data),
+                            '24_returns_claims' => $this->orderToCashService->createClaim($data),
+                            default => $this->orderToCashService->collectReceivable($data),
+                        };
+                        $created[] = ['type' => $result['entity_type'] ?? $batch->template_key, 'id' => $result['id'] ?? null, 'code' => $data['order_number'] ?? $data['shipment_number'] ?? $data['claim_number'] ?? $data['receipt_number']];
+                    } elseif (in_array($batch->template_key, ['18_demand_plan', '19_production_orders', '20_packing', '21_production_cost'], true)) {
+                        $data = $this->manufacturingData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = match ($batch->template_key) {
+                            '18_demand_plan' => $this->manufacturingPlanningService->createDemand($data),
+                            '19_production_orders' => $this->manufacturingExecutionService->createOrder($data),
+                            '20_packing' => $this->manufacturingQualityService->createPackingRun($data),
+                            default => $this->manufacturingTraceCostService->calculateBatchCost($data),
+                        };
+                        $created[] = ['type' => $result['entity_type'] ?? $batch->template_key, 'id' => $result['id'] ?? null, 'code' => $data['plan_number'] ?? $data['order_number'] ?? $data['run_number'] ?? $data['cost_number']];
+                    } elseif (in_array($batch->template_key, ['11_purchase_orders', '12_gate_entry', '13_grn'], true)) {
+                        $data = $this->procurementData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = match ($batch->template_key) {
+                            '11_purchase_orders' => $this->purchaseOrderService->create($data),
+                            '12_gate_entry' => $this->inboundProcurementService->createGateEntry($data),
+                            default => $this->inboundProcurementService->createReceipt($data),
+                        };
+                        $created[] = ['type' => $batch->template_key, 'id' => $result['id'] ?? null, 'code' => $data['po_number'] ?? $data['gate_entry_number'] ?? $data['receipt_number']];
                     } elseif (in_array($batch->template_key, ['35_opening_balances', '36_historical_import'], true)) {
                         $data = $this->migrationFinanceData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $batch->template_key === '35_opening_balances' ? $this->financeSupplementService->createOpeningBalance($data) : $this->financeSupplementService->createLegacyImport($data);
@@ -384,6 +433,38 @@ final class ExcelCentreController
         return $issues;
     }
 
+    private function validateSalesTransactionRow(string $key, array $row, string $worksheet, int $rowNumber): array
+    {
+        $required = match ($key) {
+            '23_sales_orders' => ['Order Number *', 'Customer *', 'Order Date *', 'Requested Delivery Date *', 'Item *', 'Unit of measure *', 'Quantity *'],
+            '23b_dispatch_delivery_pod' => ['Shipment Number *', 'Sales Order Number *', 'Dispatch Date *', 'Vehicle Number *', 'Item (SKU) *', 'Dispatched Quantity *'],
+            '24_returns_claims' => ['Claim Number *', 'Shipment *', 'Claim Type *', 'Requested Resolution *', 'Reason *', 'Shipment line *', 'Quantity *'],
+            default => ['Receipt Number *', 'Customer *', 'Receipt Date *', 'Payment Method *', 'Bank Reference *', 'Total Amount *', 'Allocation Invoice *', 'Allocation Amount *'],
+        };
+        return collect($required)->filter(fn (string $column): bool => trim((string) ($row[$column] ?? '')) === '')->map(fn (string $column): array => ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null])->values()->all();
+    }
+
+    private function validateManufacturingRow(string $key, array $row, string $worksheet, int $rowNumber): array
+    {
+        $required = match ($key) {
+            '18_demand_plan' => ['Plan number *', 'Plan name *', 'Horizon start *', 'Horizon end *', 'Output SKU *', 'Demand date *', 'Demand type *', 'Quantity *'],
+            '19_production_orders' => ['Order number *', 'Batch number *', 'Released schedule line *', 'Planned start *', 'Planned end *'],
+            '20_packing' => ['Run number *', 'Finished lot code *', 'Quality-released batch *', 'Approved artwork *', 'Packed quantity *', 'Destination *', 'Manufacture date *', 'Expiry date *'],
+            default => ['Cost number *', 'Completed production batch *', 'Labour rate / minute *', 'Overhead rate / minute *', 'All source costs included *', 'Consumed SKU (auto-populated)', 'Material Unit cost *'],
+        };
+        return collect($required)->filter(fn (string $column): bool => trim((string) ($row[$column] ?? '')) === '')->map(fn (string $column): array => ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null])->values()->all();
+    }
+
+    private function validateProcurementRow(string $key, array $row, string $worksheet, int $rowNumber): array
+    {
+        $required = match ($key) {
+            '11_purchase_orders' => ['Purchase-order number *', 'Awarded RFQ *', 'Order date *', 'Item (RFQ Line) *', 'Quantity *', 'Unit Price *'],
+            '12_gate_entry' => ['Gate-entry number *', 'Issued purchase order *', 'Vehicle number *', 'Arrival time *', 'Transporter *'],
+            default => ['GRN number *', 'Arrived gate entry *', 'Receipt date *', 'Supplier document *', 'SKU (from PO line) *', 'Received quantity *', 'Internal lot *', 'Manufactured *', 'Expires *', 'Quality Hold location *', 'Released store location *'],
+        };
+        return collect($required)->filter(fn (string $column): bool => trim((string) ($row[$column] ?? '')) === '')->map(fn (string $column): array => ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null])->values()->all();
+    }
+
     private function inventoryData(string $key, array $group, array $context, int $index, string $actorId, string $batchId): array
     {
         $rows = array_map(static fn (array $values): array => ['values' => $values], $group['line_values'] ?? [$group['values'] ?? []]);
@@ -545,6 +626,110 @@ final class ExcelCentreController
         })->all();
         if ($key === '35_opening_balances') return $base + ['batch_number' => trim((string) $values['Batch Number *']), 'opening_date' => trim((string) $values['Opening Date *']), 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'lines' => $lines];
         return $base + ['batch_number' => trim((string) $values['Batch Number *']), 'source_system' => trim((string) $values['Source System *']), 'posting_date' => trim((string) $values['Posting Date *']), 'rows' => $lines];
+    }
+
+    private function salesTransactionData(string $key, array $group, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $values = $group['values'] ?? [];
+        $base = ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID')];
+        if ($key === '23_sales_orders') {
+            $customer = $this->resolvePartyCode((string) $values['Customer *'], $context, true);
+            $priceList = $this->resolvePriceList((string) ($values['Sales price list'] ?? ''), $context);
+            $contract = trim((string) ($values['Sales contract'] ?? '')) === '' ? null : DB::table('sales_contracts')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('contract_number', trim((string) $values['Sales contract']))->value('id');
+            $lead = trim((string) ($values['Sales lead'] ?? '')) === '' ? null : DB::table('sales_leads')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('lead_number', trim((string) $values['Sales lead']))->value('id');
+            abort_unless($priceList || $contract, 422, 'Sales order requires an existing sales price list or contract.');
+            $lines = collect($group['line_values'] ?? [$values])->map(fn (array $line): array => ['item_id' => $this->resolveItemCode((string) $line['Item *'], $context), 'uom_code' => strtoupper(trim((string) $line['Unit of measure *'])), 'quantity' => (string) $line['Quantity *'], 'discount_percent' => (string) ($line['Discount Percent'] ?? 0)])->all();
+            abort_unless(collect($lines)->every(fn (array $line): bool => (bool) $line['item_id']), 422, 'Every sales-order item must exist in the active company.');
+            return $base + ['order_number' => trim((string) $values['Order Number *']), 'customer_party_id' => $customer, 'sales_lead_id' => $lead, 'sales_contract_id' => $contract, 'sales_price_list_id' => $priceList, 'order_date' => trim((string) $values['Order Date *']), 'requested_delivery_date' => trim((string) $values['Requested Delivery Date *']), 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'lines' => $lines];
+        }
+        if ($key === '23b_dispatch_delivery_pod') {
+            $order = DB::table('sales_orders')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('order_number', trim((string) $values['Sales Order Number *']))->first();
+            abort_unless($order, 422, 'Sales order was not found in the active plant.');
+            $allocations = DB::table('sales_allocations')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('sales_order_id', $order->id)->where('status', 'PICKED')->limit(2)->pluck('id');
+            abort_unless($allocations->count() === 1, 422, 'A single picked sales allocation is required before importing dispatch/POD data.');
+            return $base + ['shipment_number' => trim((string) $values['Shipment Number *']), 'sales_allocation_id' => (string) $allocations->first(), 'vehicle_number' => trim((string) $values['Vehicle Number *']), 'carrier_name' => trim((string) ($values['Transporter'] ?? '')) ?: null, 'driver_name' => trim((string) ($values['Driver Name'] ?? '')) ?: null, 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null];
+        }
+        if ($key === '24_returns_claims') {
+            $shipment = DB::table('shipments')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('shipment_number', trim((string) $values['Shipment *']))->first();
+            abort_unless($shipment, 422, 'Shipment was not found in the active plant.');
+            $lineIdentifier = trim((string) $values['Shipment line *']);
+            $lineQuery = DB::table('shipment_lines as line')->join('items as item', 'item.id', '=', 'line.item_id')->where('line.shipment_id', $shipment->id)->select('line.id');
+            if (Str::isUuid($lineIdentifier)) $lineQuery->where('line.id', $lineIdentifier); else $lineQuery->where('item.code', strtoupper($lineIdentifier));
+            $lineIds = $lineQuery->limit(2)->pluck('id');
+            abort_unless($lineIds->count() === 1, 422, 'Shipment line must resolve to exactly one line.');
+            return $base + ['claim_number' => trim((string) $values['Claim Number *']), 'shipment_id' => $shipment->id, 'claim_type' => strtoupper(trim((string) $values['Claim Type *'])), 'requested_resolution' => strtoupper(trim((string) $values['Requested Resolution *'])), 'reason' => trim((string) $values['Reason *']), 'lines' => [['shipment_line_id' => (string) $lineIds->first(), 'quantity' => (string) $values['Quantity *']]]];
+        }
+        $customer = $this->resolvePartyCode((string) $values['Customer *'], $context, true);
+        $invoiceIdentifier = trim((string) $values['Allocation Invoice *']);
+        $invoice = DB::table('sales_invoice_financials')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('invoice_number', $invoiceIdentifier)->value('invoice_id');
+        abort_unless($invoice, 422, 'Customer invoice was not found in the active plant.');
+        return $base + ['receipt_number' => trim((string) $values['Receipt Number *']), 'customer_party_id' => $customer, 'receipt_date' => trim((string) $values['Receipt Date *']), 'payment_method' => strtoupper(trim((string) $values['Payment Method *'])), 'bank_reference' => trim((string) $values['Bank Reference *']), 'total_amount' => (string) $values['Total Amount *'], 'allocations' => [['invoice_id' => $invoice, 'amount' => (string) $values['Allocation Amount *']]]];
+    }
+
+    private function manufacturingData(string $key, array $group, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $values = $group['values'] ?? [];
+        $base = ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID')];
+        if ($key === '18_demand_plan') {
+            $lines = collect($group['line_values'] ?? [$values])->map(fn (array $line): array => ['output_sku_id' => $this->resolveItemCode((string) $line['Output SKU *'], $context), 'demand_date' => trim((string) $line['Demand date *']), 'demand_type' => strtoupper(trim((string) $line['Demand type *'])), 'quantity' => (string) $line['Quantity *'], 'notes' => trim((string) ($line['Line note'] ?? '')) ?: null])->all();
+            abort_unless(collect($lines)->every(fn (array $line): bool => (bool) $line['output_sku_id']), 422, 'Every demand-plan output SKU must exist in the active company.');
+            return $base + ['plan_number' => trim((string) $values['Plan number *']), 'name' => trim((string) $values['Plan name *']), 'horizon_start' => trim((string) $values['Horizon start *']), 'horizon_end' => trim((string) $values['Horizon end *']), 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'lines' => $lines];
+        }
+        if ($key === '19_production_orders') {
+            $identifier = trim((string) $values['Released schedule line *']);
+            $query = DB::table('production_schedule_lines as line')->join('production_schedules as schedule', 'schedule.id', '=', 'line.production_schedule_id')->where('line.company_id', $context['company_id'])->where('line.plant_id', $context['plant_id'])->where('schedule.status', 'RELEASED')->select('line.id');
+            if (Str::isUuid($identifier)) $query->where('line.id', $identifier); else $query->where('schedule.schedule_number', $identifier);
+            $ids = $query->limit(2)->pluck('id');
+            abort_unless($ids->count() === 1, 422, 'Released schedule line must resolve to exactly one active line.');
+            return $base + ['order_number' => trim((string) $values['Order number *']), 'batch_number' => trim((string) $values['Batch number *']), 'production_schedule_line_id' => (string) $ids->first(), 'planned_start_date' => trim((string) $values['Planned start *']), 'planned_end_date' => trim((string) $values['Planned end *']), 'shift_code' => trim((string) ($values['Shift code'] ?? '')) ?: null, 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null];
+        }
+        if ($key === '20_packing') {
+            $order = DB::table('production_orders')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('batch_number', trim((string) $values['Quality-released batch *']))->value('id');
+            $artwork = DB::table('packaging_artworks')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('artwork_code', trim((string) $values['Approved artwork *']))->orderByDesc('revision')->value('id');
+            $location = DB::table('locations')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('code', trim((string) $values['Destination *']))->value('id');
+            abort_unless($order && $artwork && $location, 422, 'Packing requires an existing completed batch, approved artwork, and destination location.');
+            return $base + ['run_number' => trim((string) $values['Run number *']), 'finished_lot_code' => trim((string) $values['Finished lot code *']), 'production_order_id' => $order, 'packaging_artwork_id' => $artwork, 'packed_quantity' => (string) $values['Packed quantity *'], 'target_location_id' => $location, 'manufacture_date' => trim((string) $values['Manufacture date *']), 'expiry_date' => trim((string) $values['Expiry date *']), 'actual_weight_samples' => trim((string) ($values['Actual weight samples'] ?? '')) ?: null, 'weight_uom_code' => trim((string) ($values['Weight UOM'] ?? '')) ?: null, 'packing_configuration' => trim((string) ($values['Packing configuration'] ?? '')) ?: null, 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null];
+        }
+        $order = DB::table('production_orders')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('batch_number', trim((string) $values['Completed production batch *']))->value('id');
+        abort_unless($order, 422, 'Completed production batch was not found in the active plant.');
+        $materialCosts = [];
+        foreach ($group['line_values'] ?? [$values] as $line) {
+            $material = DB::table('production_order_materials as material')->join('items as item', 'item.id', '=', 'material.component_sku_id')->where('material.production_order_id', $order)->where('item.code', strtoupper(trim((string) $line['Consumed SKU (auto-populated)'])))->select('material.id')->limit(2)->pluck('id');
+            abort_unless($material->count() === 1, 422, 'Each production-cost SKU must resolve to exactly one material line.');
+            $materialCosts[] = ['production_order_material_id' => (string) $material->first(), 'unit_cost' => (string) $line['Material Unit cost *']];
+        }
+        return $base + ['cost_number' => trim((string) $values['Cost number *']), 'production_order_id' => $order, 'labour_rate_per_minute' => (string) $values['Labour rate / minute *'], 'overhead_rate_per_minute' => (string) $values['Overhead rate / minute *'], 'material_costs' => $materialCosts];
+    }
+
+    private function procurementData(string $key, array $group, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $values = $group['values'] ?? [];
+        $base = ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID')];
+        if ($key === '11_purchase_orders') {
+            $identifier = trim((string) $values['Awarded RFQ *']);
+            $query = DB::table('requests_for_quotation')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id']);
+            if (Str::isUuid($identifier)) $query->where('id', $identifier); else $query->where('rfq_number', $identifier);
+            $rfq = $query->value('id');
+            abort_unless($rfq, 422, 'Awarded RFQ was not found in the active plant.');
+            return $base + ['po_number' => trim((string) $values['Purchase-order number *']), 'rfq_id' => $rfq, 'order_date' => trim((string) $values['Order date *']), 'incoterm_code' => trim((string) ($values['Incoterm'] ?? '')) ?: null, 'delivery_terms' => trim((string) ($values['Delivery terms'] ?? '')) ?: null, 'notes' => trim((string) ($values['Order notes'] ?? '')) ?: null];
+        }
+        if ($key === '12_gate_entry') {
+            $po = DB::table('purchase_orders')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('po_number', trim((string) $values['Issued purchase order *']))->value('id');
+            abort_unless($po, 422, 'Issued purchase order was not found in the active plant.');
+            return $base + ['gate_entry_number' => trim((string) $values['Gate-entry number *']), 'purchase_order_id' => $po, 'vehicle_number' => trim((string) $values['Vehicle number *']), 'arrived_at' => trim((string) $values['Arrival time *']), 'transporter_name' => trim((string) $values['Transporter *']), 'supplier_document_number' => trim((string) ($values['Supplier document'] ?? '')) ?: null, 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null];
+        }
+        $gate = DB::table('gate_entries')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('gate_entry_number', trim((string) $values['Arrived gate entry *']))->first();
+        abort_unless($gate, 422, 'Arrived gate entry was not found in the active plant.');
+        $lines = [];
+        foreach ($group['line_values'] ?? [$values] as $line) {
+            $query = DB::table('purchase_order_lines as po_line')->join('items as item', 'item.id', '=', 'po_line.item_id')->where('po_line.purchase_order_id', $gate->purchase_order_id)->where('item.code', strtoupper(trim((string) $line['SKU (from PO line) *'])))->select('po_line.id')->limit(2)->pluck('id');
+            abort_unless($query->count() === 1, 422, 'Each GRN SKU must resolve to exactly one purchase-order line.');
+            $hold = DB::table('locations')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('code', trim((string) $line['Quality Hold location *']))->value('id');
+            $released = DB::table('locations')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('code', trim((string) $line['Released store location *']))->value('id');
+            abort_unless($hold && $released, 422, 'GRN locations must exist in the active plant.');
+            $lines[] = ['purchase_order_line_id' => (string) $query->first(), 'received_quantity' => (string) $line['Received quantity *'], 'internal_lot_code' => trim((string) $line['Internal lot *']), 'supplier_lot_code' => trim((string) ($line['Supplier lot'] ?? '')) ?: null, 'manufacture_date' => trim((string) $line['Manufactured *']), 'expiry_date' => trim((string) $line['Expires *']), 'quality_hold_location_id' => $hold, 'released_location_id' => $released, 'notes' => trim((string) ($line['Notes'] ?? '')) ?: null];
+        }
+        return $base + ['receipt_number' => trim((string) $values['GRN number *']), 'gate_entry_id' => $gate->id, 'receipt_date' => trim((string) $values['Receipt date *']), 'supplier_document_number' => trim((string) $values['Supplier document *']), 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'lines' => $lines];
     }
 
     private function resolvePartyCode(string $code, array $context, bool $customer = false): ?string
