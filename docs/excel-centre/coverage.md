@@ -12,8 +12,8 @@ The authoritative filename/header registry is `BackEnd/app/Modules/ExcelCentre/A
 | Finance and Accounts | 7 | Complete | Exact headers + service adapters | Import/export available |
 | HR and Payroll | 2 | Complete | Exact headers + service adapters | Import/export available |
 | Migration and Archive | 3 | Complete | Exact headers + service adapters | Opening/historical import/export; bill archive export-only |
-| Consolidated workbook | 1 | Complete | Permission-filtered multi-sheet validation | Dependency-ordered import; export remains pending |
+| Consolidated workbook | 1 | Complete | Permission-filtered multi-sheet validation | Dependency-ordered import and populated export |
 
 Total discovered: 40 workbook files (39 individual formats plus one consolidated catalogue workbook).
 
-The registry currently reports 37 individual formats as import-enabled, 39 individual formats as export-enabled, two individual formats as export-only, and the consolidated workbook as import-enabled with permission-filtered multi-sheet execution. The remaining import/export limitations are explicit and fail-closed; no format is enabled merely because its headers validate.
+The registry currently reports 37 individual formats as import-enabled, all 39 individual formats as export-enabled, two individual formats as export-only, and the consolidated workbook as import-enabled/export-enabled with permission-filtered multi-sheet execution. The remaining import limitations are explicit and fail-closed; no format is enabled merely because its headers validate.
