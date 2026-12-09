@@ -6,6 +6,7 @@ use App\Modules\ExcelCentre\Application\ExcelTemplateRegistry;
 use App\Modules\Foundation\Application\SessionService;
 use App\Modules\MasterData\Application\PartyService;
 use App\Modules\MasterData\Application\ProductMasterService;
+use App\Modules\Procurement\Application\PurchaseRequisitionService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Http\Request;
@@ -23,6 +24,7 @@ final class ExcelCentreController
     public function __construct(
         private readonly PartyService $partyService,
         private readonly ProductMasterService $productMasterService,
+        private readonly PurchaseRequisitionService $purchaseRequisitionService,
         private readonly SessionService $sessions,
     ) {}
 
@@ -95,6 +97,7 @@ final class ExcelCentreController
                 $rows[] = ['worksheet' => $worksheet->getTitle(), 'row_number' => $rowNumber, 'values' => $row];
             if ($template['key'] === '01_customers_suppliers') $issues = array_merge($issues, $this->validatePartyRow($row, $worksheet->getTitle(), $rowNumber));
             if (in_array($template['key'], ['02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps'], true)) $issues = array_merge($issues, $this->validateProductRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
+            if ($template['key'] === '10_purchase_requisition') $issues = array_merge($issues, $this->validateRequisitionRow($row, $worksheet->getTitle(), $rowNumber));
             }
             $totalRows += count($rows);
             if ($totalRows > (int) config('excel_centre.max_rows', 10000)) {
@@ -143,8 +146,9 @@ final class ExcelCentreController
             abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
-            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '10_purchase_requisition'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
             $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
+            if ($batch->template_key === '10_purchase_requisition') $rows = $this->groupRows($rows, 'Requisition number *');
             $created = [];
             foreach ($rows as $index => $staged) {
                 if ($batch->template_key === '01_customers_suppliers') {
@@ -152,9 +156,15 @@ final class ExcelCentreController
                     $result = $this->partyService->create($data);
                     $created[] = ['type' => 'party', 'id' => $result['id'] ?? $result['party_id'] ?? null, 'code' => $data['code']];
                 } else {
-                    [$resource, $data] = $this->productData($batch->template_key, $staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
-                    $result = $this->productMasterService->create($resource, $data);
-                    $created[] = ['type' => $resource, 'id' => $result['id'] ?? null, 'code' => $data['code']];
+                    if ($batch->template_key === '10_purchase_requisition') {
+                        $data = $this->requisitionData($staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = $this->purchaseRequisitionService->create($data);
+                        $created[] = ['type' => 'purchase_requisition', 'id' => $result['id'] ?? null, 'code' => $data['requisition_number']];
+                    } else {
+                        [$resource, $data] = $this->productData($batch->template_key, $staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = $this->productMasterService->create($resource, $data);
+                        $created[] = ['type' => $resource, 'id' => $result['id'] ?? null, 'code' => $data['code']];
+                    }
                 }
             }
             DB::table('excel_centre_import_batches')->where('id', $batch->id)->update(['status' => 'COMMITTED', 'created_entities_json' => json_encode($created, JSON_THROW_ON_ERROR), 'committed_at' => now(), 'record_version' => ((int) $batch->record_version) + 1, 'updated_at' => now()]);
@@ -239,6 +249,39 @@ final class ExcelCentreController
         if ($key === '05_recipes' && ! DB::table('items')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('code', strtoupper(trim((string) ($row['Output SKU *'] ?? ''))))->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Output SKU *', 'existing_value' => $row['Output SKU *'] ?? null, 'error' => 'Output SKU code does not exist.', 'suggestion' => 'Import the SKU first.'];
         if ($key === '06_production_steps' && ! DB::table('catalog_items')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('code', strtoupper(trim((string) ($row['Catalog item *'] ?? ''))))->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Catalog item *', 'existing_value' => $row['Catalog item *'] ?? null, 'error' => 'Catalog item code does not exist.', 'suggestion' => 'Import the item first.'];
         return $issues;
+    }
+
+    private function validateRequisitionRow(array $row, string $worksheet, int $rowNumber): array
+    {
+        $issues = [];
+        foreach (['Requisition number *', 'Department *', 'Purpose *', 'Requested date *', 'Required by date *', 'Item *', 'Quantity *', 'Estimated unit cost *'] as $column) if (trim((string) ($row[$column] ?? '')) === '') $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null];
+        $item = strtoupper(trim((string) ($row['Item *'] ?? '')));
+        if ($item !== '' && ! DB::table('items')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('code', $item)->where('status', 'ACTIVE')->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Item *', 'existing_value' => $item, 'error' => 'Item code must reference an active item in the selected company.', 'suggestion' => 'Import or activate the item first.'];
+        return $issues;
+    }
+
+    private function groupRows(array $rows, string $key): array
+    {
+        $groups = [];
+        foreach ($rows as $staged) {
+            $value = trim((string) ($staged['values'][$key] ?? ''));
+            if (! isset($groups[$value])) $groups[$value] = ['worksheet' => $staged['worksheet'], 'row_number' => $staged['row_number'], 'values' => $staged['values'], 'line_values' => []];
+            $groups[$value]['line_values'][] = $staged['values'];
+        }
+        return array_values($groups);
+    }
+
+    private function requisitionData(array $staged, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $lines = [];
+        foreach ($staged['line_values'] as $row) {
+            $itemCode = strtoupper(trim((string) ($row['Item *'] ?? '')));
+            $itemId = DB::table('items')->where('company_id', $context['company_id'])->where('code', $itemCode)->where('status', 'ACTIVE')->value('id');
+            abort_unless($itemId, 422, 'Requisition line item must reference an active item.');
+            $lines[] = ['item_id' => $itemId, 'quantity' => (string) $row['Quantity *'], 'estimated_unit_cost' => (string) $row['Estimated unit cost *'], 'notes' => trim((string) ($row['Line notes'] ?? '')) ?: null];
+        }
+        $row = $staged['values'];
+        return ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID'), 'requisition_number' => strtoupper(trim((string) $row['Requisition number *'])), 'department' => trim((string) $row['Department *']), 'purpose' => trim((string) $row['Purpose *']), 'requested_date' => trim((string) $row['Requested date *']), 'required_by_date' => trim((string) $row['Required by date *']), 'currency' => strtoupper(trim((string) ($row['Currency'] ?? 'INR'))), 'lines' => $lines];
     }
 
     private function partyData(array $row, array $context, int $index, string $actorId, bool $withCommand = true): array
