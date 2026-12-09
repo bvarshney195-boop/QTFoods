@@ -203,19 +203,38 @@ final class ExcelCentreController
     public function export(string $key)
     {
         $this->enabled();
-        abort_unless($key === '01_customers_suppliers', 422, 'This Excel format has no verified export adapter.');
         $context = request()->attributes->get('erp.context', []);
-        $parties = DB::table('parties')->where('company_id', $context['company_id'] ?? '')->orderBy('code')->get(['code','party_kind','status','display_name','legal_name','notes']);
         $template = ExcelTemplateRegistry::find($key);
-        $spreadsheet = new Spreadsheet(); $sheet = $spreadsheet->getActiveSheet(); $sheet->setTitle('Customers & Suppliers');
+        abort_unless($template !== null && $template['export_status'] === 'AVAILABLE', 422, 'This Excel format has no verified export adapter.');
+        $rows = $this->exportRows($key, $context);
+        $spreadsheet = new Spreadsheet(); $sheet = $spreadsheet->getActiveSheet(); $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $template['name']), 0, 31));
         foreach ($template['headers'] as $i => $header) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).'1', $header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
-        foreach ($parties as $rowIndex => $party) {
-            $values = array_fill(0, count($template['headers']), '');
-            $values[0] = $party->code; $values[1] = $party->party_kind; $values[2] = $party->status; $values[3] = $party->display_name; $values[4] = $party->legal_name; $values[9] = $party->notes ?? '';
+        foreach ($rows as $rowIndex => $values) {
             foreach ($values as $i => $value) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).($rowIndex + 2), (string) $value, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
         }
         $path = tempnam(sys_get_temp_dir(), 'qt_excel_export_'); (new Xlsx($spreadsheet))->save($path); $spreadsheet->disconnectWorksheets();
         return response()->download($path, $template['filename'], ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])->deleteFileAfterSend(true);
+    }
+
+    private function exportRows(string $key, array $context): array
+    {
+        $company = $context['company_id'] ?? '';
+        $plant = $context['plant_id'] ?? null;
+        $rows = [];
+        $add = function (array $values) use (&$rows): void { $rows[] = $values; };
+        if ($key === '01_customers_suppliers') foreach (DB::table('parties')->where('company_id', $company)->orderBy('code')->get() as $r) $add([$r->code, $r->party_kind, $r->status, $r->display_name, $r->legal_name, '', '', '', '', $r->notes ?? '']);
+        elseif ($key === '02_brands') foreach (DB::table('brands')->where('company_id', $company)->orderBy('code')->get() as $r) $add([$r->code, $r->status, $r->name, $r->description ?? '']);
+        elseif ($key === '03_items_units') foreach (DB::table('catalog_items')->where('company_id', $company)->orderBy('code')->get() as $r) $add([$r->code, $r->status, $r->name, '', $r->item_type, $r->base_uom, $r->shelf_life_days ?? '', '', $r->description ?? '']);
+        elseif ($key === '04_products_skus') foreach (DB::table('items')->where('company_id', $company)->orderBy('code')->get() as $r) { $catalog = DB::table('catalog_items')->where('id', $r->catalog_item_id)->value('code'); $add([$r->code, $r->status, $r->name, $catalog ?? '', $r->barcode ?? '', $r->pack_quantity, $r->pack_uom_code, $r->description ?? '']); }
+        elseif ($key === '05_recipes') foreach (DB::table('recipes')->where('company_id', $company)->orderBy('code')->get() as $r) { $sku = DB::table('items')->where('id', $r->output_sku_id)->value('code'); $add([$r->code, $r->status, $r->name, $sku ?? '', $r->revision, $r->calculation_model, $r->basis_quantity, $r->basis_uom_code, $r->output_quantity, $r->output_uom_code, $r->yield_percent, '', '', '', '', '', '', '', '', $r->effective_from, $r->effective_to ?? '', $r->notes ?? '']); }
+        elseif ($key === '06_production_steps') foreach (DB::table('production_routes')->where('company_id', $company)->orderBy('code')->get() as $r) { $item = DB::table('catalog_items')->where('id', $r->catalog_item_id)->value('code'); $add([$r->code, $r->status, $r->name, $item ?? '', $r->description ?? '']); }
+        elseif ($key === '22_sales_leads') foreach (DB::table('sales_leads')->where('company_id', $company)->when($plant, fn ($q) => $q->where('plant_id', $plant))->orderBy('lead_number')->get() as $r) { $customer = $r->customer_party_id ? DB::table('parties')->where('id', $r->customer_party_id)->value('code') : ''; $add([$r->lead_number, $customer, $r->company_name, $r->contact_name, $r->contact_email ?? '', $r->contact_phone ?? '', $r->source, $r->enquiry_date, $r->expected_close_date ?? '', $r->estimated_value, $r->notes ?? '']); }
+        elseif ($key === '28_bank_accounts') foreach (DB::table('bank_accounts')->where('company_id', $company)->orderBy('account_code')->get() as $r) $add([$r->account_code, $r->bank_name, $r->account_name, $r->masked_account_number, $r->ifsc_code]);
+        elseif ($key === '31_overhead_costs') foreach (DB::table('overhead_pools')->where('company_id', $company)->where('plant_id', $plant)->orderBy('pool_code')->get() as $r) { $account = DB::table('chart_accounts')->where('id', $r->expense_account_id)->value('account_code'); $add([$r->pool_code, $r->name, $account ?? '', $r->allocation_basis, $r->rate]); }
+        elseif ($key === '32_fixed_assets') foreach (DB::table('assets')->where('company_id', $company)->where('plant_id', $plant)->orderBy('asset_number')->get() as $r) { $a = DB::table('chart_accounts')->where('id', $r->asset_account_id)->value('account_code'); $d = DB::table('chart_accounts')->where('id', $r->depreciation_account_id)->value('account_code'); $e = DB::table('chart_accounts')->where('id', $r->depreciation_expense_account_id)->value('account_code'); $add([$r->asset_number, $r->name, $r->category, $r->acquisition_date, $r->acquisition_cost, $r->residual_value, $r->useful_life_months, $a ?? '', $d ?? '', $e ?? '']); }
+        elseif ($key === '33_employees') foreach (DB::table('employees')->where('company_id', $company)->where('plant_id', $plant)->orderBy('employee_number')->get() as $r) { $a = DB::table('chart_accounts')->where('id', $r->expense_account_id)->value('account_code'); $p = DB::table('chart_accounts')->where('id', $r->payable_account_id)->value('account_code'); $add([$r->employee_number, $r->name, $r->department, $r->monthly_gross, $r->monthly_deductions, $a ?? '', $p ?? '']); }
+        elseif ($key === '34_payroll') foreach (DB::table('payroll_runs')->where('company_id', $company)->where('plant_id', $plant)->orderBy('run_number')->get() as $r) $add([$r->run_number, $r->period_start, $r->period_end, '']);
+        return $rows;
     }
 
     private function batch(string $id): object
