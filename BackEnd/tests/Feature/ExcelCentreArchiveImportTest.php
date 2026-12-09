@@ -54,6 +54,22 @@ final class ExcelCentreArchiveImportTest extends TestCase
         self::assertTrue(Storage::disk('private')->exists($archive->storage_path));
     }
 
+    public function test_customer_invoice_workbook_is_fail_closed_without_creating_a_financial_record(): void
+    {
+        $workbook = $this->workbook('customer-invoices.xlsx', [
+            ['Invoice Number *', 'Invoice Date *', 'Due Date *', 'Customer *', 'Sales Order Number', 'Shipment Number', 'Item (SKU) *', 'Unit of measure *', 'Quantity *', 'Unit Price *', 'Discount Percent', 'Tax Rate % *', 'Invoice Total *', 'Payment Status', 'Notes'],
+            ['INV-EXCEL-BLOCKED', '2026-12-01', '2027-01-01', 'CUSTOMER-001', '', 'SHIP-001', 'SKU-001', 'EA', '1', '100', '0', '18', '118', 'UNPAID', 'Must follow dispatch workflow'],
+        ]);
+
+        $preview = $this->withHeader('Accept', 'application/json')->post('/api/v1/excel-centre/imports/preview', [
+            'template_key' => '24b_customer_sales_invoices', 'file' => $workbook,
+        ])->assertOk()->assertJsonPath('data.commit_allowed', false);
+
+        self::assertStringContainsString('domain adapter is not enabled', strtolower((string) $preview->json('data.issues.0.error')));
+        self::assertSame(0, DB::table('invoices')->where('company_id', self::COMPANY)->where('invoice_type', 'RECEIVABLE')->count());
+        self::assertSame(0, DB::table('sales_invoice_financials')->where('company_id', self::COMPANY)->count());
+    }
+
     private function workbook(string $name, array $rows): UploadedFile
     {
         $spreadsheet = new Spreadsheet();
