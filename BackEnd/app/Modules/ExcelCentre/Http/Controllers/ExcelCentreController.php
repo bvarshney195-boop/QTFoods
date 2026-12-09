@@ -94,7 +94,7 @@ final class ExcelCentreController
                 $rowNumber = $offset + 2;
                 $rows[] = ['worksheet' => $worksheet->getTitle(), 'row_number' => $rowNumber, 'values' => $row];
             if ($template['key'] === '01_customers_suppliers') $issues = array_merge($issues, $this->validatePartyRow($row, $worksheet->getTitle(), $rowNumber));
-            if (in_array($template['key'], ['02_brands', '03_items_units'], true)) $issues = array_merge($issues, $this->validateProductRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
+            if (in_array($template['key'], ['02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps'], true)) $issues = array_merge($issues, $this->validateProductRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
             }
             $totalRows += count($rows);
             if ($totalRows > (int) config('excel_centre.max_rows', 10000)) {
@@ -143,7 +143,7 @@ final class ExcelCentreController
             abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
-            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
             $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
             $created = [];
             foreach ($rows as $index => $staged) {
@@ -213,14 +213,20 @@ final class ExcelCentreController
 
     private function validateProductRow(string $key, array $row, string $worksheet, int $rowNumber): array
     {
-        $required = $key === '02_brands' ? ['Code *', 'Name *'] : ['Code *', 'Name *', 'Item type *', 'Base UOM *'];
+        $required = match ($key) {
+            '02_brands' => ['Code *', 'Name *'],
+            '03_items_units' => ['Code *', 'Name *', 'Item type *', 'Base UOM *'],
+            '04_products_skus' => ['Code *', 'Name *', 'Catalog item *', 'Pack quantity *', 'Pack UOM *', 'Pack Code *', 'Pack Name *', 'Pack Line UOM *', 'Pack Line Quantity *'],
+            '05_recipes' => ['Code *', 'Name *', 'Output SKU *', 'Revision *', 'Recipe basis quantity *', 'Recipe basis UOM *', 'Output quantity *', 'Output UOM *', 'Effective from *', 'Component SKU *', 'Sequence *', 'Component Quantity *', 'Component UOM *'],
+            default => ['Code *', 'Name *', 'Catalog item *', 'Op Sequence *', 'Op Name *', 'Work centre *'],
+        };
         $issues = [];
         foreach ($required as $column) {
             if (trim((string) ($row[$column] ?? '')) === '') $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null];
         }
         $code = strtoupper(trim((string) ($row['Code *'] ?? '')));
         if ($code !== '') {
-            $table = $key === '02_brands' ? 'brands' : 'catalog_items';
+            $table = $key === '02_brands' ? 'brands' : ($key === '03_items_units' ? 'catalog_items' : ($key === '04_products_skus' ? 'items' : ($key === '05_recipes' ? 'recipes' : 'production_routes')));
             if (DB::table($table)->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->whereRaw('LOWER(code) = ?', [strtolower($code)])->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Code *', 'existing_value' => $code, 'error' => 'Code already exists in the selected company.', 'suggestion' => null];
         }
         if ($key === '03_items_units') {
@@ -229,6 +235,9 @@ final class ExcelCentreController
             $uom = strtoupper(trim((string) ($row['Base UOM *'] ?? '')));
             if ($uom !== '' && ! DB::table('uoms')->where('code', $uom)->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Base UOM *', 'existing_value' => $uom, 'error' => 'Unit of measure does not exist.', 'suggestion' => 'Use an existing UOM code.'];
         }
+        if ($key === '04_products_skus' && ! DB::table('catalog_items')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('code', strtoupper(trim((string) ($row['Catalog item *'] ?? ''))))->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Catalog item *', 'existing_value' => $row['Catalog item *'] ?? null, 'error' => 'Catalog item code does not exist.', 'suggestion' => 'Import the item first.'];
+        if ($key === '05_recipes' && ! DB::table('items')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('code', strtoupper(trim((string) ($row['Output SKU *'] ?? ''))))->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Output SKU *', 'existing_value' => $row['Output SKU *'] ?? null, 'error' => 'Output SKU code does not exist.', 'suggestion' => 'Import the SKU first.'];
+        if ($key === '06_production_steps' && ! DB::table('catalog_items')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('code', strtoupper(trim((string) ($row['Catalog item *'] ?? ''))))->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Catalog item *', 'existing_value' => $row['Catalog item *'] ?? null, 'error' => 'Catalog item code does not exist.', 'suggestion' => 'Import the item first.'];
         return $issues;
     }
 
@@ -252,6 +261,21 @@ final class ExcelCentreController
                 'party_id' => $partyId, 'agreement_number' => strtoupper(trim((string) ($row['Agreement Number'] ?? ''))), 'agreement_type' => strtoupper(trim((string) ($row['Agreement Type'] ?? 'SUPPLY'))), 'effective_from' => trim((string) ($row['Agreement Effective from'] ?? now()->toDateString())), 'effective_to' => trim((string) ($row['Agreement Effective to'] ?? '')) ?: null, 'currency_code' => strtoupper(trim((string) ($row['Agreement Currency'] ?? 'INR'))), 'minimum_commitment' => (string) ($row['Minimum commitment'] ?? 0), 'status' => strtoupper(trim((string) ($row['Agreement Status'] ?? 'DRAFT'))), 'notes' => trim((string) ($row['Agreement Notes'] ?? '')) ?: null,
             ]] : [];
             return ['brands', $common + ['name' => trim((string) ($row['Name *'] ?? '')), 'description' => trim((string) ($row['Description'] ?? '')) ?: null, 'agreements' => $agreements]];
+        }
+        if ($key === '04_products_skus') {
+            $catalogId = DB::table('catalog_items')->where('company_id', $context['company_id'])->where('code', strtoupper(trim((string) $row['Catalog item *'])))->value('id');
+            return ['skus', $common + ['name' => trim((string) $row['Name *']), 'catalog_item_id' => $catalogId, 'barcode' => trim((string) ($row['Barcode'] ?? '')) ?: null, 'description' => trim((string) ($row['Description'] ?? '')) ?: null, 'pack_quantity' => (string) $row['Pack quantity *'], 'pack_uom_code' => strtoupper(trim((string) $row['Pack UOM *'])), 'packs' => [['code' => strtoupper(trim((string) $row['Pack Code *'])), 'name' => trim((string) $row['Pack Name *']), 'uom_code' => strtoupper(trim((string) $row['Pack Line UOM *'])), 'quantity' => (string) $row['Pack Line Quantity *'], 'barcode' => trim((string) ($row['Pack Barcode'] ?? '')) ?: null, 'is_default' => $this->truthy($row['Default pack *'] ?? true)]]]];
+        }
+        if ($key === '05_recipes') {
+            $outputId = DB::table('items')->where('company_id', $context['company_id'])->where('code', strtoupper(trim((string) $row['Output SKU *'])))->value('id');
+            $componentId = DB::table('items')->where('company_id', $context['company_id'])->where('code', strtoupper(trim((string) $row['Component SKU *'])))->value('id');
+            if (! $outputId || ! $componentId) abort(422, 'Recipe SKU references must point to existing SKU codes.');
+            $component = ['component_sku_id' => $componentId, 'sequence_no' => (int) $row['Sequence *'], 'quantity' => (string) $row['Component Quantity *'], 'uom_code' => strtoupper(trim((string) $row['Component UOM *'])), 'waste_percent' => (string) ($row['Waste %'] ?? 0), 'scaling_method' => strtoupper(trim((string) ($row['Scaling method *'] ?? 'SCALABLE'))), 'bakers_percentage' => ($row["Baker's %"] ?? '') === '' ? null : (string) $row["Baker's %"], 'is_basis_component' => $this->truthy($row["Baker's-percentage basis ingredient"] ?? false), 'loss_included_in_standard' => $this->truthy($row['Loss already included'] ?? false), 'is_packaging' => $this->truthy($row['Packaging material'] ?? false)];
+            return ['recipes', $common + ['name' => trim((string) $row['Name *']), 'revision' => (int) $row['Revision *'], 'output_sku_id' => $outputId, 'output_quantity' => (string) $row['Output quantity *'], 'output_uom_code' => strtoupper(trim((string) $row['Output UOM *'])), 'yield_percent' => (string) ($row['Yield %'] ?? 100), 'basis_quantity' => (string) $row['Recipe basis quantity *'], 'basis_uom_code' => strtoupper(trim((string) $row['Recipe basis UOM *'])), 'calculation_model' => strtoupper(trim((string) ($row['Calculation model *'] ?? 'LEGACY_YIELD'))), 'effective_from' => trim((string) $row['Effective from *']), 'effective_to' => trim((string) ($row['Effective to'] ?? '')) ?: null, 'notes' => trim((string) ($row['Notes'] ?? '')) ?: null, 'components' => [$component]]];
+        }
+        if ($key === '06_production_steps') {
+            $catalogId = DB::table('catalog_items')->where('company_id', $context['company_id'])->where('code', strtoupper(trim((string) $row['Catalog item *'])))->value('id');
+            return ['routes', $common + ['name' => trim((string) $row['Name *']), 'catalog_item_id' => $catalogId, 'description' => trim((string) ($row['Description'] ?? '')) ?: null, 'operations' => [['sequence_no' => (int) $row['Op Sequence *'], 'name' => trim((string) $row['Op Name *']), 'work_center_code' => strtoupper(trim((string) $row['Work centre *'])), 'setup_minutes' => (string) ($row['Setup minutes'] ?? 0), 'run_minutes_per_unit' => (string) ($row['Run minutes / unit'] ?? 0), 'instructions' => trim((string) ($row['Instructions'] ?? '')) ?: null]]]];
         }
         $brandCode = strtoupper(trim((string) ($row['Brand'] ?? '')));
         $brandId = $brandCode === '' ? null : DB::table('brands')->where('company_id', $context['company_id'])->where('code', $brandCode)->value('id');
