@@ -110,7 +110,7 @@ final class DatabaseSeeder extends Seeder
                 'PACK-RUN', 'FG-LOT', 'TRACE-CASE', 'COST-BATCH', 'CRM-LEAD', 'CRM-PRICE', 'CRM-ORDER', 'CON-WORK',
                 'DSP-PICK', 'DSP-LOAD', 'DSP-POD', 'RET-CASE', 'RET-UNSOLD', 'FIN-AR', 'BI-PROFIT', 'FIN-AP', 'FIN-EXP',
                 'FIN-GL', 'COST-OH', 'ASSET-REG', 'HR-PAY', 'ENG-MNT', 'SCALE-PLANT', 'PORTAL-EXT', 'OPT-PLAN',
-                'FIN-SIM', 'FIN-ADJ', 'FIN-LEGACY', 'FIN-ARCH', 'FIN-OPEN', 'FIN-SUP',
+                'FIN-SIM', 'FIN-ADJ', 'FIN-LEGACY', 'FIN-ARCH', 'FIN-OPEN', 'FIN-SUP', 'EXCEL-CENTRE',
             ];
 
             $roleScreens = [
@@ -574,6 +574,10 @@ final class DatabaseSeeder extends Seeder
                 ...$roleActions['ERP_ADMIN'], ...$p2SalesActions, ...$p2OperationsActions, ...$p2FinanceActions,
                 ...$p3TransferActions, ...$p3ConsolidationActions, ...$p3AdministrationActions,
                 ...$p3OptimisationMakerActions, ...$p3OptimisationReviewActions, ...$helpUserActions, ...$reportActions,
+                'ACTION:EXCEL-CENTRE:DOWNLOAD-TEMPLATE', 'ACTION:EXCEL-CENTRE:UPLOAD',
+                'ACTION:EXCEL-CENTRE:VALIDATE', 'ACTION:EXCEL-CENTRE:COMMIT',
+                'ACTION:EXCEL-CENTRE:EXPORT', 'ACTION:EXCEL-CENTRE:VIEW-HISTORY',
+                'ACTION:EXCEL-CENTRE:ROLLBACK',
                 'ACTION:ADM-HELP:MANAGE',
                 'ACTION:CRM-PRICE:CREDIT',
                 'ACTION:PORTAL-EXT:ACCESS-GRANT', 'ACTION:PORTAL-EXT:ACCESS-UPDATE',

@@ -68,7 +68,7 @@ final class ExcelTemplateRegistry
             'key' => 'all_erp_data_formats', 'filename' => 'All_ERP_Data_Formats.xlsx', 'module' => 'Consolidated workbook',
             'name' => 'All ERP Data Formats', 'screen' => 'EXCEL-CENTRE', 'headers' => ['No.','Sheet Name','File Name','Details'],
             'version' => '1.0', 'description' => 'Permission-filtered catalogue workbook. Individual data sheets are validated independently.',
-            'import_status' => 'VALIDATE_ONLY', 'export_status' => 'AVAILABLE',
+            'import_status' => 'AVAILABLE', 'export_status' => 'AVAILABLE',
             'required_permissions' => ['SCREEN:EXCEL-CENTRE:VIEW', 'ACTION:EXCEL-CENTRE:UPLOAD'],
         ];
         return $templates;
