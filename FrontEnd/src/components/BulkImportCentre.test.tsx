@@ -42,7 +42,9 @@ describe('BulkImportCentre', () => {
     expect(await screen.findByText('Ready to import')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Export CRM parties (.xlsx)' }));
-    await waitFor(() => expect(api.downloadPartyExport).toHaveBeenCalledOnce());
-    expect(await screen.findByText('CRM party records exported to Excel.')).toBeInTheDocument();
+    await waitFor(() => expect(api.downloadPartyExport).toHaveBeenCalledWith('xlsx'));
+    expect(await screen.findByText('CRM party records exported to .xlsx.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Export CRM parties (.xls)' }));
+    await waitFor(() => expect(api.downloadPartyExport).toHaveBeenCalledWith('xls'));
   });
 });

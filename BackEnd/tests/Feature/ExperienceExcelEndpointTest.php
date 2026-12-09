@@ -65,8 +65,9 @@ final class ExperienceExcelEndpointTest extends TestCase
         }
         $exported = collect($rows)->first(fn (array $row): bool => ($row[0] ?? null) === 'CRM-EXCEL-001');
         $this->assertNotNull($exported);
-        $this->assertSame('CUSTOMER|SUPPLIER', $exported[4]);
-        $this->assertSame('anita@example.test', $exported[6]);
+        $this->assertSame('TRUE', $exported[5]);
+        $this->assertSame('TRUE', $exported[6]);
+        $this->assertSame('anita@example.test', $exported[23]);
 
         $this->postJson('/api/v1/experience/imports/'.$batchId.'/rollback')->assertOk()
             ->assertJsonPath('data.status', 'ROLLED_BACK')->assertJsonPath('data.deleted_count', 1);
@@ -87,6 +88,24 @@ final class ExperienceExcelEndpointTest extends TestCase
         $this->postJson('/api/v1/experience/imports/'.$preview->json('data.id').'/commit')->assertOk();
         $partyId = DB::table('parties')->where('code', 'CRM-XLS-SELLER')->value('id');
         $this->assertDatabaseHas('party_roles', ['party_id' => $partyId, 'role_code' => 'SUPPLIER']);
+    }
+
+    public function test_rich_customer_supplier_template_imports_children_and_supports_xls_export(): void
+    {
+        $file = $this->workbook('rich-parties.xlsx', [
+            ['Party code *', 'Kind *', 'Initial status *', 'Display name *', 'Legal name *', 'Role: Customer', 'Role: Supplier', 'Role: Carrier', 'Role: Service provider', 'Internal notes', 'Address Label', 'Address Type', 'Address Primary for type', 'Address line 1 *', 'Address line 2', 'City *', 'District', 'Region / state *', 'Postal code', 'Country code', 'Contact Name *', 'Contact Job title', 'Contact Department', 'Contact Email', 'Contact Phone', 'Contact Mobile', 'Primary contact', 'Tax Type', 'Tax Registration number', 'Tax Country code', 'Tax Valid from', 'Tax Valid to', 'Tax Primary for type', 'Currency', 'Payment days', 'Credit limit', 'Incoterm', 'Credit hold', 'Delivery terms'],
+            ['CRM-RICH-001', 'ORGANISATION', 'ACTIVE', 'Rich Supplier', 'Rich Supplier Pvt Ltd', 'FALSE', 'TRUE', 'FALSE', 'TRUE', 'Full CRM row', 'Registered', 'REGISTERED', 'TRUE', '12 Market Road', 'Unit 4', 'New Delhi', 'Central', 'Delhi', '110001', 'IN', 'Anita Rao', 'Procurement Head', 'Buying', 'anita.rich@example.test', '9876543210', '9988776655', 'TRUE', 'GSTIN', '07ABCDE1234F1Z5', 'IN', '01-06-2026', '31-05-2027', 'TRUE', 'INR', '30', '250000', 'DAP', 'FALSE', 'Deliver to dock'],
+        ]);
+        $preview = $this->withHeader('Accept', 'application/json')->post('/api/v1/experience/imports/preview', [
+            'entity_type' => 'PARTIES', 'file' => $file,
+        ])->assertCreated()->assertJsonPath('data.status', 'VALID');
+        $batchId = (string) $preview->json('data.id');
+        $this->postJson('/api/v1/experience/imports/'.$batchId.'/commit')->assertOk();
+        $partyId = DB::table('parties')->where('code', 'CRM-RICH-001')->value('id');
+        $this->assertDatabaseHas('party_addresses', ['party_id' => $partyId, 'city' => 'New Delhi', 'country_code' => 'IN']);
+        $this->assertDatabaseHas('party_tax_registrations', ['party_id' => $partyId, 'registration_number' => '07ABCDE1234F1Z5']);
+        $this->assertDatabaseHas('party_commercial_terms', ['party_id' => $partyId, 'payment_terms_days' => 30, 'incoterm_code' => 'DAP']);
+        $this->get('/api/v1/experience/exports/parties?format=xls')->assertOk()->assertHeader('Content-Type', 'application/vnd.ms-excel');
     }
 
     private function workbook(string $name, array $rows, bool $legacy = false): UploadedFile

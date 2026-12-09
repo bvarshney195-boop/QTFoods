@@ -21,6 +21,7 @@ use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xls;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -248,22 +249,24 @@ final class ExperienceController
                     $contactName = trim((string) ($row['contact_name'] ?? ''));
                     $contactEmail = $this->nullable($row['contact_email'] ?? $row['email'] ?? null);
                     $contactPhone = $this->nullable($row['contact_phone'] ?? $row['phone'] ?? null);
-                    if ($contactName !== '' || $contactEmail !== null || $contactPhone !== null) {
+                    $contactMobile = $this->nullable($row['contact_mobile'] ?? $row['mobile'] ?? null);
+                    if ($contactName !== '' || $contactEmail !== null || $contactPhone !== null || $contactMobile !== null) {
                         DB::table('party_contacts')->insert([
                             'id' => (string) Str::uuid(),
                             'company_id' => $context['company_id'],
                             'party_id' => $id,
                             'name' => $contactName,
-                            'job_title' => null,
-                            'department' => null,
+                            'job_title' => $this->nullable($row['contact_job_title'] ?? null),
+                            'department' => $this->nullable($row['contact_department'] ?? null),
                             'email' => $contactEmail,
                             'phone' => $contactPhone,
-                            'mobile' => null,
+                            'mobile' => $contactMobile,
                             'is_primary' => true,
                             'created_at' => $now,
                             'updated_at' => $now,
                         ]);
                     }
+                    $this->insertPartyChildren($id, $context['company_id'], $row, $now);
                     $table = 'parties';
                 } else {
                     DB::table('items')->insert([
@@ -307,6 +310,7 @@ final class ExperienceController
     {
         $data = $request->validate([
             'role_code' => ['sometimes', 'string', Rule::in(PartyService::ROLE_CODES)],
+            'format' => ['sometimes', 'string', Rule::in(['xls', 'xlsx'])],
         ]);
         [$user, $context] = $this->actor($request);
         abort_unless($this->sessions->canViewScreen($user, $request, 'MD-PARTY'), 403);
@@ -325,39 +329,64 @@ final class ExperienceController
             ->orderBy('role_code')->get(['party_id', 'role_code'])->groupBy('party_id');
         $contacts = $partyIds === [] ? collect() : DB::table('party_contacts')
             ->where('company_id', $context['company_id'])->whereIn('party_id', $partyIds)
-            ->orderByDesc('is_primary')->orderBy('name')->get(['party_id', 'name', 'email', 'phone'])->groupBy('party_id');
+            ->orderByDesc('is_primary')->orderBy('name')->get(['party_id', 'name', 'job_title', 'department', 'email', 'phone', 'mobile'])->groupBy('party_id');
+        $addresses = $partyIds === [] ? collect() : DB::table('party_addresses')
+            ->where('company_id', $context['company_id'])->whereIn('party_id', $partyIds)
+            ->orderByDesc('is_primary')->orderBy('address_type')->get()->groupBy('party_id');
+        $tax = $partyIds === [] ? collect() : DB::table('party_tax_registrations')
+            ->where('company_id', $context['company_id'])->whereIn('party_id', $partyIds)
+            ->orderByDesc('is_primary')->orderBy('registration_type')->get()->groupBy('party_id');
+        $terms = $partyIds === [] ? collect() : DB::table('party_commercial_terms')
+            ->where('company_id', $context['company_id'])->whereIn('party_id', $partyIds)->get()->keyBy('party_id');
 
         $spreadsheet = new Spreadsheet();
         $sheet = $spreadsheet->getActiveSheet();
         $sheet->setTitle('CRM Parties');
-        $headings = ['Code', 'Display Name', 'Legal Name', 'Party Kind', 'Role Codes', 'Contact Name', 'Contact Email', 'Contact Phone', 'Notes'];
+        $headings = ['Party code *', 'Kind *', 'Initial status *', 'Display name *', 'Legal name *', 'Role: Customer', 'Role: Supplier', 'Role: Carrier', 'Role: Service provider', 'Internal notes', 'Address Label', 'Address Type', 'Address Primary for type', 'Address line 1 *', 'Address line 2', 'City *', 'District', 'Region / state *', 'Postal code', 'Country code', 'Contact Name *', 'Contact Job title', 'Contact Department', 'Contact Email', 'Contact Phone', 'Contact Mobile', 'Primary contact', 'Tax Type', 'Tax Registration number', 'Tax Country code', 'Tax Valid from', 'Tax Valid to', 'Tax Primary for type', 'Currency', 'Payment days', 'Credit limit', 'Incoterm', 'Credit hold', 'Delivery terms'];
         $this->writeSpreadsheetRow($sheet, 1, $headings);
         foreach ($parties as $index => $party) {
             $contact = $contacts->get($party->id)?->first();
+            $address = $addresses->get($party->id)?->first();
+            $registration = $tax->get($party->id)?->first();
+            $commercial = $terms->get($party->id);
+            $partyRoles = $roles->get($party->id)?->pluck('role_code')->all() ?? [];
             $this->writeSpreadsheetRow($sheet, $index + 2, [
                 $party->code,
+                $party->party_kind,
+                'DRAFT',
                 $party->display_name,
                 $party->legal_name,
-                $party->party_kind,
-                $roles->get($party->id)?->pluck('role_code')->implode('|') ?? '',
+                in_array('CUSTOMER', $partyRoles, true) ? 'TRUE' : 'FALSE',
+                in_array('SUPPLIER', $partyRoles, true) ? 'TRUE' : 'FALSE',
+                in_array('CARRIER', $partyRoles, true) ? 'TRUE' : 'FALSE',
+                in_array('SERVICE_PROVIDER', $partyRoles, true) ? 'TRUE' : 'FALSE',
+                $party->notes ?? '',
+                $address?->label ?? '', $address?->address_type ?? '', $address?->is_primary ? 'TRUE' : 'FALSE',
+                $address?->line_1 ?? '', $address?->line_2 ?? '', $address?->city ?? '', $address?->district ?? '', $address?->region ?? '', $address?->postal_code ?? '', $address?->country_code ?? '',
                 $contact?->name ?? '',
+                $contact?->job_title ?? '', $contact?->department ?? '',
                 $contact?->email ?? '',
                 $contact?->phone ?? '',
-                $party->notes ?? '',
+                $contact?->mobile ?? '', $contact?->is_primary ? 'TRUE' : 'FALSE',
+                $registration?->registration_type ?? '', $registration?->registration_number ?? '', $registration?->country_code ?? '', $registration?->valid_from ?? '', $registration?->valid_to ?? '', $registration?->is_primary ? 'TRUE' : 'FALSE',
+                $commercial?->currency_code ?? 'INR', $commercial?->payment_terms_days ?? 0, $commercial?->credit_limit ?? 0, $commercial?->incoterm_code ?? '', $commercial?->credit_hold ? 'TRUE' : 'FALSE', $commercial?->delivery_terms ?? '',
             ]);
         }
-        $sheet->getStyle('A1:I1')->getFont()->setBold(true);
+        $sheet->getStyle('A1:AM1')->getFont()->setBold(true);
         $sheet->freezePane('A2');
-        $sheet->setAutoFilter('A1:I'.max(1, $parties->count() + 1));
-        foreach (range('A', 'I') as $column) $sheet->getColumnDimension($column)->setAutoSize(true);
-        $writer = new Xlsx($spreadsheet);
-        $fileName = 'qtfoods-crm-parties-'.now()->format('Ymd').'.xlsx';
+        $sheet->setAutoFilter('A1:AM'.max(1, $parties->count() + 1));
+        foreach (range('A', 'Z') as $column) $sheet->getColumnDimension($column)->setAutoSize(true);
+        foreach (['AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AJ', 'AK', 'AL', 'AM'] as $column) $sheet->getColumnDimension($column)->setAutoSize(true);
+        $format = $data['format'] ?? 'xlsx';
+        $writer = $format === 'xls' ? new Xls($spreadsheet) : new Xlsx($spreadsheet);
+        $contentType = $format === 'xls' ? 'application/vnd.ms-excel' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        $fileName = 'qtfoods-crm-parties-'.now()->format('Ymd').'.'.$format;
 
         return response()->streamDownload(function () use ($writer, $spreadsheet): void {
             $writer->save('php://output');
             $spreadsheet->disconnectWorksheets();
         }, $fileName, [
-            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Type' => $contentType,
             'Cache-Control' => 'no-store, private',
         ]);
     }
@@ -394,10 +423,7 @@ final class ExperienceController
             throw ValidationException::withMessages(['file' => ['The import file is empty.']]);
         }
         $headingValues = array_shift($matrix);
-        $headers = array_map(
-            fn (mixed $value): string => Str::snake(trim(ltrim((string) $value, "\xEF\xBB\xBF"))),
-            $headingValues,
-        );
+        $headers = array_map(fn (mixed $value): string => $this->normaliseImportHeader((string) $value), $headingValues);
         if ($headers === [] || in_array('', $headers, true)) {
             throw ValidationException::withMessages(['file' => ['Every import column must have a heading.']]);
         }
@@ -424,6 +450,11 @@ final class ExperienceController
     private function partyRoles(array $row): array
     {
         $value = trim((string) ($row['role_codes'] ?? $row['roles'] ?? $row['role_code'] ?? ''));
+        $roleColumns = ['CUSTOMER' => 'role_customer', 'SUPPLIER' => 'role_supplier', 'CARRIER' => 'role_carrier', 'SERVICE_PROVIDER' => 'role_service_provider'];
+        $hasRoleColumns = array_intersect(array_values($roleColumns), array_keys($row)) !== [];
+        if ($value === '' && $hasRoleColumns) {
+            return array_keys(array_filter($roleColumns, fn (string $column): bool => $this->truthy($row[$column] ?? false)));
+        }
         if ($value === '') return ['CUSTOMER'];
         $aliases = ['CLIENT' => 'CUSTOMER', 'BUYER' => 'CUSTOMER', 'SELLER' => 'SUPPLIER', 'VENDOR' => 'SUPPLIER'];
         $roles = array_map(function (string $role) use ($aliases): string {
@@ -432,6 +463,71 @@ final class ExperienceController
         }, preg_split('/[|,;]+/', $value) ?: []);
 
         return array_values(array_unique(array_filter($roles)));
+    }
+
+    private function normaliseImportHeader(string $value): string
+    {
+        $value = mb_strtolower(trim(ltrim($value, "\xEF\xBB\xBF")));
+        $value = trim((string) preg_replace('/[^a-z0-9]+/', '_', $value), '_');
+        return [
+            'party_code' => 'code', 'kind' => 'party_kind', 'initial_status' => 'initial_status',
+            'role_customer' => 'role_customer', 'role_supplier' => 'role_supplier', 'role_carrier' => 'role_carrier', 'role_service_provider' => 'role_service_provider',
+            'internal_notes' => 'notes', 'address_primary_for_type' => 'address_primary', 'address_line_1' => 'address_line_1', 'address_line_2' => 'address_line_2',
+            'region_state' => 'region', 'contact_name' => 'contact_name', 'contact_job_title' => 'contact_job_title', 'contact_department' => 'contact_department',
+            'contact_email' => 'contact_email', 'contact_phone' => 'contact_phone', 'contact_mobile' => 'contact_mobile', 'primary_contact' => 'contact_primary',
+            'tax_type' => 'tax_type', 'tax_registration_number' => 'tax_number', 'tax_country_code' => 'tax_country_code', 'tax_valid_from' => 'tax_valid_from', 'tax_valid_to' => 'tax_valid_to', 'tax_primary_for_type' => 'tax_primary',
+            'payment_days' => 'payment_terms_days', 'credit_limit' => 'credit_limit', 'credit_hold' => 'credit_hold', 'delivery_terms' => 'delivery_terms',
+        ][$value] ?? $value;
+    }
+
+    private function insertPartyChildren(string $partyId, string $companyId, array $row, CarbonImmutable $now): void
+    {
+        $addressLine = $this->nullable($row['address_line_1'] ?? null);
+        if ($addressLine !== null) {
+            DB::table('party_addresses')->insert([
+                'id' => (string) Str::uuid(), 'company_id' => $companyId, 'party_id' => $partyId,
+                'label' => $this->nullable($row['address_label'] ?? null) ?? 'Primary',
+                'address_type' => mb_strtoupper($this->nullable($row['address_type'] ?? null) ?? 'REGISTERED'),
+                'line_1' => $addressLine, 'line_2' => $this->nullable($row['address_line_2'] ?? null),
+                'city' => trim((string) ($row['city'] ?? '')), 'district' => $this->nullable($row['district'] ?? null),
+                'region' => trim((string) ($row['region'] ?? '')), 'postal_code' => trim((string) ($row['postal_code'] ?? '')),
+                'country_code' => mb_strtoupper(trim((string) ($row['country_code'] ?? 'IN'))), 'is_primary' => $this->truthy($row['address_primary'] ?? true),
+                'created_at' => $now, 'updated_at' => $now,
+            ]);
+        }
+        $taxNumber = $this->nullable($row['tax_number'] ?? null);
+        if ($taxNumber !== null) {
+            DB::table('party_tax_registrations')->insert([
+                'id' => (string) Str::uuid(), 'company_id' => $companyId, 'party_id' => $partyId,
+                'registration_type' => mb_strtoupper($this->nullable($row['tax_type'] ?? null) ?? 'GSTIN'),
+                'registration_number' => mb_strtoupper($taxNumber), 'country_code' => mb_strtoupper(trim((string) ($row['tax_country_code'] ?? 'IN'))),
+                'is_primary' => $this->truthy($row['tax_primary'] ?? true), 'valid_from' => $this->excelDate($row['tax_valid_from'] ?? null), 'valid_to' => $this->excelDate($row['tax_valid_to'] ?? null),
+                'created_at' => $now, 'updated_at' => $now,
+            ]);
+        }
+        DB::table('party_commercial_terms')->insert([
+            'id' => (string) Str::uuid(), 'company_id' => $companyId, 'party_id' => $partyId,
+            'currency_code' => mb_strtoupper($this->nullable($row['currency'] ?? null) ?? 'INR'), 'payment_terms_days' => (int) ($row['payment_terms_days'] ?? 0),
+            'credit_limit' => $this->nullable($row['credit_limit'] ?? null) ?? '0', 'credit_hold' => $this->truthy($row['credit_hold'] ?? false),
+            'incoterm_code' => $this->nullable($row['incoterm'] ?? null), 'delivery_terms' => $this->nullable($row['delivery_terms'] ?? null),
+            'created_at' => $now, 'updated_at' => $now,
+        ]);
+    }
+
+    private function truthy(mixed $value): bool
+    {
+        return in_array(mb_strtoupper(trim((string) $value)), ['1', 'TRUE', 'YES', 'Y'], true);
+    }
+
+    private function excelDate(mixed $value): ?string
+    {
+        $value = trim((string) ($value ?? ''));
+        if ($value === '') return null;
+        foreach (['Y-m-d', 'd-m-Y', 'd/m/Y', 'm/d/Y'] as $format) {
+            $date = CarbonImmutable::createFromFormat($format, $value);
+            if ($date !== false) return $date->toDateString();
+        }
+        return $value;
     }
 
     private function writeSpreadsheetRow(Worksheet $sheet, int $row, array $values): void
@@ -511,15 +607,39 @@ final class ExperienceController
             if ($invalidRoles !== []) {
                 $errors[] = ['role_codes', 'Unknown role code(s): '.implode(', ', $invalidRoles).'.'];
             }
+            if ($this->partyRoles($row) === []) {
+                $errors[] = ['role_codes', 'At least one CRM role must be selected.'];
+            }
             $contactName = trim((string) ($row['contact_name'] ?? ''));
             $contactEmail = trim((string) ($row['contact_email'] ?? $row['email'] ?? ''));
             $contactPhone = trim((string) ($row['contact_phone'] ?? $row['phone'] ?? ''));
-            if (($contactEmail !== '' || $contactPhone !== '') && $contactName === '') {
+            $contactMobile = trim((string) ($row['contact_mobile'] ?? $row['mobile'] ?? ''));
+            if (($contactEmail !== '' || $contactPhone !== '' || $contactMobile !== '') && $contactName === '') {
                 $errors[] = ['contact_name', 'Contact name is required when contact email or phone is supplied.'];
+            }
+            if ($contactName !== '' && $contactEmail === '' && $contactPhone === '' && $contactMobile === '') {
+                $errors[] = ['contact_email', 'A contact requires an email, phone, or mobile channel.'];
             }
             if ($contactEmail !== '' && filter_var($contactEmail, FILTER_VALIDATE_EMAIL) === false) {
                 $errors[] = ['contact_email', 'Contact email must be a valid email address.'];
             }
+            if ($this->nullable($row['address_line_1'] ?? null) !== null) {
+                foreach (['city', 'region', 'postal_code', 'country_code'] as $field) {
+                    if ($this->nullable($row[$field] ?? null) === null) $errors[] = [$field, 'This field is required when an address is supplied.'];
+                }
+                if (strlen(trim((string) ($row['country_code'] ?? ''))) !== 2) $errors[] = ['country_code', 'Country code must be a 2-letter ISO code.'];
+            }
+            $taxNumber = $this->nullable($row['tax_number'] ?? null);
+            if ($taxNumber !== null) {
+                if (! in_array(mb_strtoupper(trim((string) ($row['tax_type'] ?? 'GSTIN'))), ['GSTIN', 'PAN', 'VAT', 'TIN', 'OTHER'], true)) $errors[] = ['tax_type', 'Tax type is invalid.'];
+                if (strlen(trim((string) ($row['tax_country_code'] ?? 'IN'))) !== 2) $errors[] = ['tax_country_code', 'Tax country code must be a 2-letter ISO code.'];
+                if ($this->excelDate($row['tax_valid_from'] ?? null) === null && $this->nullable($row['tax_valid_from'] ?? null) !== null) $errors[] = ['tax_valid_from', 'Tax valid-from date is invalid.'];
+                if ($this->excelDate($row['tax_valid_to'] ?? null) === null && $this->nullable($row['tax_valid_to'] ?? null) !== null) $errors[] = ['tax_valid_to', 'Tax valid-to date is invalid.'];
+            }
+            $currency = trim((string) ($row['currency'] ?? 'INR'));
+            if (strlen($currency) !== 3) $errors[] = ['currency', 'Currency must be a 3-letter code.'];
+            if (is_numeric($row['payment_terms_days'] ?? 0) === false || (int) ($row['payment_terms_days'] ?? 0) < 0 || (int) ($row['payment_terms_days'] ?? 0) > 3650) $errors[] = ['payment_terms_days', 'Payment days must be between 0 and 3650.'];
+            if (($row['credit_limit'] ?? '') !== '' && (! is_numeric($row['credit_limit']) || (float) $row['credit_limit'] < 0)) $errors[] = ['credit_limit', 'Credit limit must be a non-negative number.'];
         }
         if ($type === 'ITEMS' && ($row['base_uom'] ?? '') !== ''
             && ! DB::table('uoms')->where('code', mb_strtoupper(trim((string) $row['base_uom'])))->exists()) {
