@@ -9,4 +9,5 @@ export const previewExcelImport = async (templateKey: string, file: File) => { c
 export const commitExcelImport = async (id: string) => (await apiMutation<{ data: { id: string; status: string; created_count: number } }>(`/api/v1/excel-centre/imports/${encodeURIComponent(id)}/commit`, {})).data;
 export type ExcelHistoryRow = { id: string; template_key: string; file_name: string; status: string; row_count: number; error_count: number; created_at: string; committed_at: string | null; rolled_back_at: string | null };
 export const listExcelHistory = async () => (await apiRequest<{ data: ExcelHistoryRow[] }>('/api/v1/excel-centre/imports')).data;
+export const getExcelImportErrors = async (id: string) => (await apiRequest<{ data: ExcelPreview['issues'] }>(`/api/v1/excel-centre/imports/${encodeURIComponent(id)}/errors`)).data;
 export const downloadExcelExport = (key: string) => apiDownload(`/api/v1/excel-centre/exports/${encodeURIComponent(key)}`);
