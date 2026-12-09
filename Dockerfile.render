@@ -7,6 +7,8 @@ COPY FrontEnd/ ./
 
 # The Render image serves the SPA and API from one origin. An explicitly empty
 # value prevents a build-environment setting from restoring the old API host.
+ARG VITE_EXCEL_CENTRE_ENABLED=false
+ENV VITE_EXCEL_CENTRE_ENABLED=${VITE_EXCEL_CENTRE_ENABLED}
 RUN VITE_API_BASE_URL= npm run build
 
 FROM php:8.5-fpm-bookworm@sha256:81b9c405b013ebda0c9b8cd7a1a61424cf3627ca96348d93752a9b0539ce9a25
