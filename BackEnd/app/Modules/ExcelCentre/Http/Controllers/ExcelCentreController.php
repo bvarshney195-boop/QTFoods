@@ -373,11 +373,24 @@ final class ExcelCentreController
         $template = ExcelTemplateRegistry::find($key);
         abort_unless($template !== null && $template['export_status'] === 'AVAILABLE', 422, 'This Excel format has no verified export adapter.');
         $this->authorizeTemplate($template, 'ACTION:EXCEL-CENTRE:EXPORT');
-        $rows = $this->exportRows($key, $context);
-        $spreadsheet = new Spreadsheet(); $sheet = $spreadsheet->getActiveSheet(); $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $template['name']), 0, 31));
-        foreach ($template['headers'] as $i => $header) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).'1', $header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
-        foreach ($rows as $rowIndex => $values) {
-            foreach ($values as $i => $value) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).($rowIndex + 2), (string) $value, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+        $spreadsheet = new Spreadsheet();
+        $writeSheet = function ($sheet, array $definition, array $rows): void {
+            $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $definition['name']), 0, 31));
+            foreach ($definition['headers'] as $i => $header) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).'1', $header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+            foreach ($rows as $rowIndex => $values) foreach ($values as $i => $value) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).($rowIndex + 2), (string) $value, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+            $sheet->freezePane('A2');
+        };
+        if ($key === 'all_erp_data_formats') {
+            $permissions = $this->sessions->permissions(request()->user(), request());
+            $spreadsheet->removeSheetByIndex(0);
+            foreach (ExcelTemplateRegistry::all() as $candidate) {
+                if ($candidate['key'] === 'all_erp_data_formats' || $candidate['export_status'] !== 'AVAILABLE' || ! $this->hasTemplatePermissions($candidate, $permissions, 'ACTION:EXCEL-CENTRE:EXPORT')) continue;
+                $sheet = $spreadsheet->createSheet();
+                $writeSheet($sheet, $candidate, $this->exportRows($candidate['key'], $context));
+            }
+            abort_if($spreadsheet->getSheetCount() === 0, SymfonyResponse::HTTP_FORBIDDEN, 'No permitted Excel exports are available for the consolidated workbook.');
+        } else {
+            $writeSheet($spreadsheet->getActiveSheet(), $template, $this->exportRows($key, $context));
         }
         $path = tempnam(sys_get_temp_dir(), 'qt_excel_export_'); (new Xlsx($spreadsheet))->save($path); $spreadsheet->disconnectWorksheets();
         return response()->download($path, $template['filename'], ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])->deleteFileAfterSend(true);
