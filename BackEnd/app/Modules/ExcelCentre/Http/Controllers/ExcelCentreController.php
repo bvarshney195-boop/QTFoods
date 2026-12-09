@@ -8,6 +8,8 @@ use App\Modules\MasterData\Application\PartyService;
 use App\Modules\MasterData\Application\ProductMasterService;
 use App\Modules\Procurement\Application\PurchaseRequisitionService;
 use App\Modules\Finance\Application\FinanceOperationsService;
+use App\Modules\Finance\Application\AccountsPayableService;
+use App\Modules\Finance\Application\FinanceSupplementService;
 use App\Modules\Sales\Application\OrderToCashService;
 use App\Modules\Inventory\Application\InventoryOperationService;
 use Illuminate\Support\Facades\DB;
@@ -29,6 +31,8 @@ final class ExcelCentreController
         private readonly ProductMasterService $productMasterService,
         private readonly PurchaseRequisitionService $purchaseRequisitionService,
         private readonly FinanceOperationsService $financeOperationsService,
+        private readonly AccountsPayableService $accountsPayableService,
+        private readonly FinanceSupplementService $financeSupplementService,
         private readonly OrderToCashService $orderToCashService,
         private readonly InventoryOperationService $inventoryOperationService,
         private readonly SessionService $sessions,
@@ -155,12 +159,16 @@ final class ExcelCentreController
             abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
-            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '22_sales_leads', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '22_sales_leads', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
             $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
             if ($batch->template_key === '10_purchase_requisition') $rows = $this->groupRows($rows, 'Requisition number *');
             if ($batch->template_key === '07_price_list') $rows = $this->groupRows($rows, 'List Number *');
             if ($batch->template_key === '08_sales_contracts') $rows = $this->groupRows($rows, 'Contract Number *');
             if ($batch->template_key === '30_journal_entries') $rows = $this->groupRows($rows, 'Journal Number *');
+            if ($batch->template_key === '26_supplier_invoices') $rows = $this->groupRows($rows, 'AP number *');
+            if ($batch->template_key === '27_payment_proposals') $rows = $this->groupRows($rows, 'Proposal number *');
+            if ($batch->template_key === '35_opening_balances') $rows = $this->groupRows($rows, 'Batch Number *');
+            if ($batch->template_key === '36_historical_import') $rows = $this->groupRows($rows, 'Batch Number *');
             if ($batch->template_key === '29_expenses') $rows = $this->groupRows($rows, 'Expense Number *');
             if (in_array($batch->template_key, ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $rows = $this->groupRows($rows, 'Operation number *');
             $created = [];
@@ -186,6 +194,14 @@ final class ExcelCentreController
                         $data = $this->journalData($staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $this->financeOperationsService->createJournal($data);
                         $created[] = ['type' => 'journal', 'id' => $result['id'] ?? null, 'code' => $data['journal_number']];
+                    } elseif (in_array($batch->template_key, ['26_supplier_invoices', '27_payment_proposals'], true)) {
+                        $data = $this->payablesData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = $batch->template_key === '26_supplier_invoices' ? $this->accountsPayableService->createInvoice($data) : $this->accountsPayableService->createProposal($data);
+                        $created[] = ['type' => $batch->template_key === '26_supplier_invoices' ? 'payable_invoice' : 'payment_proposal', 'id' => $result['id'] ?? null, 'code' => $data['ap_number'] ?? $data['proposal_number']];
+                    } elseif (in_array($batch->template_key, ['35_opening_balances', '36_historical_import'], true)) {
+                        $data = $this->migrationFinanceData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = $batch->template_key === '35_opening_balances' ? $this->financeSupplementService->createOpeningBalance($data) : $this->financeSupplementService->createLegacyImport($data);
+                        $created[] = ['type' => $batch->template_key === '35_opening_balances' ? 'opening_balance_batch' : 'legacy_import_batch', 'id' => $result['id'] ?? null, 'code' => $data['batch_number']];
                     } elseif ($batch->template_key === '22_sales_leads') {
                         $data = $this->leadData($staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $this->orderToCashService->createLead($data);
@@ -346,6 +362,10 @@ final class ExcelCentreController
             '28_bank_accounts' => ['Account Code *', 'Bank Name *', 'Account Name *', 'Masked Account Number *', 'IFSC code *'],
             '29_expenses' => ['Expense Number *', 'Employee or claimant *', 'Expense Date *', 'Category *', 'Description *', 'Line Expense account *', 'Line Description *', 'Net Amount *', 'Tax Rate *'],
             '30_journal_entries' => ['Journal Number *', 'Accounting period *', 'Posting Date *', 'Description *', 'Ledger account *', 'Line Description *', 'Debit Amount *', 'Credit Amount *'],
+            '26_supplier_invoices' => ['AP number *', 'Supplier invoice *', 'Issued purchase order *', 'Invoice date *', 'Due date *', 'SKU (from PO/QC accepted) *', 'Invoice quantity *', 'Invoice unit price *', 'Tax rate % *'],
+            '27_payment_proposals' => ['Proposal number *', 'Payment date *', 'Approved invoice *', 'Proposed amount *'],
+            '35_opening_balances' => ['Batch Number *', 'Opening Date *', 'Ledger account *', 'Description *', 'Debit Amount *', 'Credit Amount *'],
+            '36_historical_import' => ['Batch Number *', 'Source System *', 'Posting Date *', 'Legacy Account Code *', 'Description *', 'Debit Amount *', 'Credit Amount *'],
             '31_overhead_costs' => ['Pool Code *', 'Name *', 'Expense account *', 'Allocation Basis *', 'Rate *'],
             '32_fixed_assets' => ['Asset Number *', 'Name *', 'Category *', 'Acquisition Date *', 'Acquisition Cost *', 'Residual Value *', 'Useful Life Months *', 'Asset account *', 'Accumulated depreciation account *', 'Depreciation expense account *'],
             '33_employees' => ['Employee number *', 'Name *', 'Department *', 'Monthly gross pay *', 'Monthly deductions *', 'Expense account *', 'Payroll payable account *'],
@@ -484,6 +504,47 @@ final class ExcelCentreController
         $period = DB::table('fiscal_periods')->where('company_id', $context['company_id'])->where('period_code', trim((string) $values['Accounting period *']))->value('id');
         abort_unless($period, 422, 'Accounting period was not found in the selected company.');
         return ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID'), 'journal_number' => trim((string) $values['Journal Number *']), 'fiscal_period_id' => $period, 'posting_date' => trim((string) $values['Posting Date *']), 'description' => trim((string) $values['Description *']), 'source_reference' => trim((string) ($values['Source Reference'] ?? '')) ?: null, 'lines' => $lines];
+    }
+
+    private function payablesData(string $key, array $group, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $values = $group['values'] ?? [];
+        $base = ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID')];
+        if ($key === '27_payment_proposals') {
+            $lines = [];
+            foreach ($group['line_values'] ?? [$values] as $line) {
+                $identifier = trim((string) $line['Approved invoice *']);
+                $invoice = DB::table('invoices')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('invoice_type', 'PAYABLE')->where(function ($q) use ($identifier): void { $q->where('ap_number', $identifier)->orWhere('supplier_invoice_number', $identifier); })->value('id');
+                abort_unless($invoice, 422, 'Approved payable invoice was not found in the active company and plant.');
+                $lines[] = ['invoice_id' => $invoice, 'proposed_amount' => (string) $line['Proposed amount *']];
+            }
+            return $base + ['proposal_number' => trim((string) $values['Proposal number *']), 'payment_date' => trim((string) $values['Payment date *']), 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'lines' => $lines];
+        }
+        $poNumber = trim((string) $values['Issued purchase order *']);
+        $po = DB::table('purchase_orders')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('po_number', $poNumber)->value('id');
+        abort_unless($po, 422, 'Issued purchase order was not found in the active plant.');
+        $lines = [];
+        foreach ($group['line_values'] ?? [$values] as $line) {
+            $itemCode = trim((string) $line['SKU (from PO/QC accepted) *']);
+            $query = DB::table('purchase_order_lines as line')->join('items as item', 'item.id', '=', 'line.item_id')->where('line.purchase_order_id', $po)->where('item.code', strtoupper($itemCode))->select('line.id');
+            $lineId = $query->limit(2)->pluck('id');
+            abort_unless($lineId->count() === 1, 422, 'Each supplier invoice SKU must resolve to exactly one purchase-order line.');
+            $lines[] = ['purchase_order_line_id' => (string) $lineId->first(), 'invoice_quantity' => (string) $line['Invoice quantity *'], 'invoice_unit_price' => (string) $line['Invoice unit price *'], 'tax_rate' => (string) $line['Tax rate %']];
+        }
+        return $base + ['ap_number' => trim((string) $values['AP number *']), 'purchase_order_id' => $po, 'supplier_invoice_number' => trim((string) $values['Supplier invoice *']), 'invoice_date' => trim((string) $values['Invoice date *']), 'due_date' => trim((string) $values['Due date *']), 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'lines' => $lines];
+    }
+
+    private function migrationFinanceData(string $key, array $group, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $values = $group['values'] ?? [];
+        $base = ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID')];
+        $lines = collect($group['line_values'] ?? [$values])->map(function (array $line) use ($context, $key): array {
+            $code = strtoupper(trim((string) ($line['Ledger account *'] ?? $line['Ledger account'] ?? $line['Legacy Account Code *'] ?? '')));
+            $account = DB::table('chart_accounts')->where('company_id', $context['company_id'])->where('account_code', $code)->where('status', 'ACTIVE')->value('id');
+            return ['account_id' => $account, 'legacy_account_code' => $code, 'description' => trim((string) $line['Description *']), 'debit_amount' => (string) $line['Debit Amount *'], 'credit_amount' => (string) $line['Credit Amount *'], 'party_id' => $this->resolvePartyCode((string) ($line['Party'] ?? ''), $context), 'source' => $key === '36_historical_import' ? ['source_system' => $line['Source System *'] ?? null] : null];
+        })->all();
+        if ($key === '35_opening_balances') return $base + ['batch_number' => trim((string) $values['Batch Number *']), 'opening_date' => trim((string) $values['Opening Date *']), 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'lines' => $lines];
+        return $base + ['batch_number' => trim((string) $values['Batch Number *']), 'source_system' => trim((string) $values['Source System *']), 'posting_date' => trim((string) $values['Posting Date *']), 'rows' => $lines];
     }
 
     private function resolvePartyCode(string $code, array $context, bool $customer = false): ?string
