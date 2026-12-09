@@ -10,7 +10,8 @@ final class ExcelTemplateRegistryTest extends TestCase
     public function test_registry_contains_all_supplied_formats_with_headers(): void
     {
         $templates = ExcelTemplateRegistry::all();
-        $this->assertCount(39, $templates);
+        // The supplied directory contains 39 individual workbooks plus the consolidated workbook.
+        $this->assertCount(40, $templates);
         $this->assertArrayHasKey('01_customers_suppliers', $templates);
         $this->assertArrayHasKey('all_erp_data_formats', $templates);
         foreach ($templates as $template) {

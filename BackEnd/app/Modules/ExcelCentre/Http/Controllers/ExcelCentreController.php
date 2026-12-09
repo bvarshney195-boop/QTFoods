@@ -3,17 +3,27 @@
 namespace App\Modules\ExcelCentre\Http\Controllers;
 
 use App\Modules\ExcelCentre\Application\ExcelTemplateRegistry;
+use App\Modules\Foundation\Application\SessionService;
+use App\Modules\MasterData\Application\PartyService;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Response;
+use Illuminate\Support\Str;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 final class ExcelCentreController
 {
+    public function __construct(
+        private readonly PartyService $partyService,
+        private readonly SessionService $sessions,
+    ) {}
+
     private function enabled(): void
     {
         abort_unless((bool) config('excel_centre.enabled', false), SymfonyResponse::HTTP_NOT_FOUND);
@@ -65,6 +75,7 @@ final class ExcelCentreController
         $reader->setReadDataOnly(true);
         $workbook = $reader->load($file->getRealPath());
         $issues = [];
+        $rows = [];
         $totalRows = 0;
         foreach ($workbook->getWorksheetIterator() as $worksheet) {
             $headers = array_map(static fn ($value): string => trim((string) $value), $worksheet->rangeToArray('A1:'.$worksheet->getHighestColumn().'1', null, true, false)[0] ?? []);
@@ -73,7 +84,15 @@ final class ExcelCentreController
                 $issues[] = ['worksheet' => $worksheet->getTitle(), 'row' => 1, 'column' => null, 'existing_value' => implode(' | ', $headers), 'error' => 'Header row does not exactly match the selected supplied format.', 'suggestion' => implode(' | ', $expected)];
                 continue;
             }
-            $totalRows += max(0, $worksheet->getHighestRow() - 1);
+            $sheetRows = $worksheet->toArray('', false, true, false);
+            foreach (array_slice($sheetRows, 1) as $offset => $values) {
+                if (collect($values)->every(fn (mixed $value): bool => trim((string) $value) === '')) continue;
+                $row = array_combine($expected, array_map(static fn (mixed $value): string => trim((string) $value), array_slice(array_pad($values, count($expected), ''), 0, count($expected))));
+                $rowNumber = $offset + 2;
+                $rows[] = ['worksheet' => $worksheet->getTitle(), 'row_number' => $rowNumber, 'values' => $row];
+                if ($template['key'] === '01_customers_suppliers') $issues = array_merge($issues, $this->validatePartyRow($row, $worksheet->getTitle(), $rowNumber));
+            }
+            $totalRows += count($rows);
             if ($totalRows > (int) config('excel_centre.max_rows', 10000)) {
                 $issues[] = ['worksheet' => $worksheet->getTitle(), 'row' => null, 'column' => null, 'existing_value' => $totalRows, 'error' => 'Workbook row limit exceeded.', 'suggestion' => 'Split the workbook into smaller imports.'];
                 break;
@@ -81,34 +100,63 @@ final class ExcelCentreController
         }
         $workbook->disconnectWorksheets();
 
-        if ($template['import_status'] !== 'FULL') {
+        if (! in_array($template['import_status'], ['AVAILABLE'], true)) {
             $issues[] = ['worksheet' => null, 'row' => null, 'column' => null, 'existing_value' => $template['import_status'], 'error' => 'This format is registered but its domain adapter is not enabled yet; no records can be committed.', 'suggestion' => 'Use a format marked operational by the administrator.'];
         }
-        return ['data' => ['template_key' => $template['key'], 'filename' => $file->getClientOriginalName(), 'total_rows' => $totalRows, 'valid_rows' => $issues === [] ? $totalRows : 0, 'invalid_rows' => count($issues) > 0 ? $totalRows : 0, 'blocking_errors' => count($issues), 'issues' => $issues, 'commit_allowed' => $issues === [] && $template['import_status'] === 'FULL']];
+        $id = (string) Str::uuid();
+        $context = $request->attributes->get('erp.context', []);
+        DB::table('excel_centre_import_batches')->insert([
+            'id' => $id, 'user_id' => (string) $request->user()->id, 'company_id' => (string) ($context['company_id'] ?? ''), 'plant_id' => $context['plant_id'] ?? null,
+            'template_key' => $template['key'], 'file_name' => $file->getClientOriginalName(), 'status' => $issues === [] ? 'VALID' : 'INVALID',
+            'row_count' => count($rows), 'error_count' => count($issues), 'rows_json' => json_encode($rows, JSON_THROW_ON_ERROR), 'errors_json' => json_encode($issues, JSON_THROW_ON_ERROR),
+            'created_entities_json' => null, 'record_version' => 1, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        return ['data' => ['id' => $id, 'template_key' => $template['key'], 'filename' => $file->getClientOriginalName(), 'total_rows' => count($rows), 'valid_rows' => $issues === [] ? count($rows) : 0, 'invalid_rows' => count($issues) > 0 ? count($rows) : 0, 'blocking_errors' => count($issues), 'issues' => $issues, 'commit_allowed' => $issues === [] && $template['import_status'] === 'AVAILABLE']];
     }
 
     public function history(): array
     {
         $this->enabled();
-        return ['data' => [], 'meta' => ['total' => 0, 'message' => 'Import history persistence is enabled with the verified execution adapter.']];
+        $context = request()->attributes->get('erp.context', []);
+        $rows = DB::table('excel_centre_import_batches')->where('user_id', request()->user()->id)->where('company_id', $context['company_id'] ?? '')->where('plant_id', $context['plant_id'] ?? null)->orderByDesc('created_at')->paginate(25, ['id','template_key','file_name','status','row_count','error_count','created_at','committed_at','rolled_back_at']);
+        return ['data' => $rows->items(), 'meta' => ['current_page' => $rows->currentPage(), 'last_page' => $rows->lastPage(), 'total' => $rows->total()]];
     }
 
     public function show(string $id): array
     {
         $this->enabled();
-        abort(404, 'Excel import batch not found.');
+        $batch = $this->batch($id);
+        return ['data' => ['id' => $batch->id, 'template_key' => $batch->template_key, 'file_name' => $batch->file_name, 'status' => $batch->status, 'row_count' => $batch->row_count, 'error_count' => $batch->error_count, 'created_entities' => $batch->created_entities_json ? json_decode($batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR) : [], 'created_at' => $batch->created_at, 'committed_at' => $batch->committed_at, 'rolled_back_at' => $batch->rolled_back_at]];
     }
 
     public function commit(string $id): array
     {
         $this->enabled();
-        abort(422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+        $context = request()->attributes->get('erp.context', []);
+        $created = DB::transaction(function () use ($id, $context): array {
+            $batch = DB::table('excel_centre_import_batches')->where('id', $id)->where('user_id', request()->user()->id)->lockForUpdate()->first();
+            abort_unless($batch !== null, 404, 'Excel import batch not found.');
+            abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
+            if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
+            abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
+            abort_if($batch->template_key !== '01_customers_suppliers', 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
+            $created = [];
+            foreach ($rows as $index => $staged) {
+                $data = $this->partyData($staged['values'], $context, $index, (string) request()->user()->id);
+                $result = $this->partyService->create($data);
+                $created[] = ['type' => 'party', 'id' => $result['id'] ?? $result['party_id'] ?? null, 'code' => $data['code']];
+            }
+            DB::table('excel_centre_import_batches')->where('id', $batch->id)->update(['status' => 'COMMITTED', 'created_entities_json' => json_encode($created, JSON_THROW_ON_ERROR), 'committed_at' => now(), 'record_version' => ((int) $batch->record_version) + 1, 'updated_at' => now()]);
+            return $created;
+        });
+        return ['data' => ['id' => $id, 'status' => 'COMMITTED', 'created_count' => count($created), 'created_entities' => $created]];
     }
 
     public function errors(string $id): array
     {
         $this->enabled();
-        abort(404, 'Excel import batch not found.');
+        return ['data' => json_decode((string) $this->batch($id)->errors_json, true, 512, JSON_THROW_ON_ERROR)];
     }
 
     public function rollback(string $id): array
@@ -117,9 +165,49 @@ final class ExcelCentreController
         abort(422, 'Rollback is unavailable until the import execution and reversal adapter is enabled.');
     }
 
-    public function export(string $key): array
+    public function export(string $key)
     {
         $this->enabled();
-        abort(422, 'This Excel format has no verified export adapter.');
+        abort_unless($key === '01_customers_suppliers', 422, 'This Excel format has no verified export adapter.');
+        $context = request()->attributes->get('erp.context', []);
+        $parties = DB::table('parties')->where('company_id', $context['company_id'] ?? '')->orderBy('code')->get(['code','party_kind','status','display_name','legal_name','notes']);
+        $template = ExcelTemplateRegistry::find($key);
+        $spreadsheet = new Spreadsheet(); $sheet = $spreadsheet->getActiveSheet(); $sheet->setTitle('Customers & Suppliers');
+        foreach ($template['headers'] as $i => $header) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).'1', $header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+        foreach ($parties as $rowIndex => $party) {
+            $values = array_fill(0, count($template['headers']), '');
+            $values[0] = $party->code; $values[1] = $party->party_kind; $values[2] = $party->status; $values[3] = $party->display_name; $values[4] = $party->legal_name; $values[9] = $party->notes ?? '';
+            foreach ($values as $i => $value) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).($rowIndex + 2), (string) $value, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+        }
+        $path = tempnam(sys_get_temp_dir(), 'qt_excel_export_'); (new Xlsx($spreadsheet))->save($path); $spreadsheet->disconnectWorksheets();
+        return response()->download($path, $template['filename'], ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])->deleteFileAfterSend(true);
     }
+
+    private function batch(string $id): object
+    {
+        $context = request()->attributes->get('erp.context', []);
+        $batch = DB::table('excel_centre_import_batches')->where('id', $id)->where('user_id', request()->user()->id)->where('company_id', $context['company_id'] ?? '')->where('plant_id', $context['plant_id'] ?? null)->first();
+        abort_unless($batch !== null, 404, 'Excel import batch not found.');
+        return $batch;
+    }
+
+    private function validatePartyRow(array $row, string $worksheet, int $rowNumber): array
+    {
+        $data = $this->partyData($row, request()->attributes->get('erp.context', []), 0, (string) request()->user()->id, false);
+        $validator = Validator::make($data, ['code' => ['required','string','max:64','regex:/^[A-Z0-9][A-Z0-9_-]*$/'], 'display_name' => ['required','string'], 'legal_name' => ['required','string'], 'party_kind' => ['required','in:ORGANISATION,INDIVIDUAL'], 'roles' => ['required','array','min:1'], 'addresses.0.line_1' => ['required'], 'addresses.0.city' => ['required'], 'addresses.0.region' => ['required'], 'addresses.0.postal_code' => ['required'], 'contacts.0.name' => ['required']]);
+        if (! $validator->fails()) {
+            if (DB::table('parties')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('code', $data['code'])->exists()) $validator->errors()->add('code', 'That party code already exists in the selected company.');
+        }
+        return collect($validator->errors()->toArray())->flatMap(fn ($messages, $field) => array_map(fn ($message) => ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $field, 'existing_value' => $row[$field] ?? null, 'error' => $message, 'suggestion' => null], $messages))->values()->all();
+    }
+
+    private function partyData(array $row, array $context, int $index, string $actorId, bool $withCommand = true): array
+    {
+        $roles = []; foreach (['CUSTOMER' => 'Role: Customer', 'SUPPLIER' => 'Role: Supplier', 'CARRIER' => 'Role: Carrier', 'SERVICE_PROVIDER' => 'Role: Service provider'] as $role => $column) if ($this->truthy($row[$column] ?? false)) $roles[] = $role;
+        $data = ['code' => strtoupper(trim((string) ($row['Party code *'] ?? '')),), 'display_name' => trim((string) ($row['Display name *'] ?? '')), 'legal_name' => trim((string) ($row['Legal name *'] ?? '')), 'party_kind' => strtoupper(trim((string) ($row['Kind *'] ?? ''))), 'status' => strtoupper(trim((string) ($row['Initial status *'] ?? 'DRAFT'))), 'notes' => trim((string) ($row['Internal notes'] ?? '')) ?: null, 'roles' => $roles ?: ['CUSTOMER'], 'addresses' => [['label' => trim((string) ($row['Address Label'] ?? 'Primary')) ?: 'Primary', 'address_type' => strtoupper(trim((string) ($row['Address Type'] ?? 'REGISTERED'))) ?: 'REGISTERED', 'line_1' => trim((string) ($row['Address line 1 *'] ?? '')), 'line_2' => trim((string) ($row['Address line 2'] ?? '')) ?: null, 'city' => trim((string) ($row['City *'] ?? '')), 'district' => trim((string) ($row['District'] ?? '')) ?: null, 'region' => trim((string) ($row['Region / state *'] ?? '')), 'postal_code' => trim((string) ($row['Postal code'] ?? '')), 'country_code' => strtoupper(trim((string) ($row['Country code'] ?? 'IN'))) ?: 'IN', 'is_primary' => true]], 'contacts' => [['name' => trim((string) ($row['Contact Name *'] ?? '')), 'job_title' => trim((string) ($row['Contact Job title'] ?? '')) ?: null, 'department' => trim((string) ($row['Contact Department'] ?? '')) ?: null, 'email' => trim((string) ($row['Contact Email'] ?? '')) ?: null, 'phone' => trim((string) ($row['Contact Phone'] ?? '')) ?: null, 'mobile' => trim((string) ($row['Contact Mobile'] ?? '')) ?: null, 'is_primary' => true]], 'tax_registrations' => [], 'commercial_terms' => ['currency_code' => strtoupper(trim((string) ($row['Currency'] ?? 'INR'))) ?: 'INR', 'payment_terms_days' => (int) ($row['Payment days'] ?? 0), 'credit_limit' => (string) ($row['Credit limit'] ?? 0), 'credit_hold' => $this->truthy($row['Credit hold'] ?? false), 'incoterm_code' => strtoupper(trim((string) ($row['Incoterm'] ?? ''))) ?: null, 'delivery_terms' => trim((string) ($row['Delivery terms'] ?? '')) ?: null]];
+        if (trim((string) ($row['Tax Registration number'] ?? '')) !== '') $data['tax_registrations'][] = ['registration_type' => strtoupper(trim((string) ($row['Tax Type'] ?? 'GSTIN'))), 'registration_number' => strtoupper(trim((string) $row['Tax Registration number'])), 'country_code' => strtoupper(trim((string) ($row['Tax Country code'] ?? 'IN'))), 'is_primary' => true, 'valid_from' => trim((string) ($row['Tax Valid from'] ?? '')) ?: null, 'valid_to' => trim((string) ($row['Tax Valid to'] ?? '')) ?: null];
+        return $withCommand ? $data + ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'] ?? null, 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$index.'-'.request()->route('id'), 'correlation_id' => request()->header('X-Correlation-ID')] : $data;
+    }
+
+    private function truthy(mixed $value): bool { return in_array(strtoupper(trim((string) $value)), ['1','TRUE','YES','Y'], true); }
 }

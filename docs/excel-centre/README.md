@@ -8,11 +8,11 @@ EXCEL_CENTRE_ENABLED=true
 
 The server still requires the user to have `SCREEN:EXCEL-CENTRE:VIEW`, the relevant Excel Centre action permission, and the underlying ERP screen permission. The migration adds permissions but does not attach them to existing production roles.
 
-The registry contains the 38 supplied individual workbooks and `All_ERP_Data_Formats.xlsx`. Headers are exact, including the supplied `*` markers. Downloads are generated as blank `.xlsx` workbooks with the supplied header row; no sample data is copied into production templates.
+The supplied directory contains 39 individual workbooks and `All_ERP_Data_Formats.xlsx` (40 workbook files total). The registry contains every supplied filename. Headers are exact, including the supplied `*` markers. Downloads are generated as blank `.xlsx` workbooks with the supplied header row; no sample data is copied into production templates.
 
 ## Current safe status
 
-All 39 definitions are available to the registry and template catalogue. Upload preview performs exact worksheet/header matching, macro rejection, row limits and explicit adapter-state reporting. Formats marked `ADAPTER_PENDING` or `VALIDATE_ONLY` cannot be committed. This is intentional: no import is allowed to bypass an existing domain service or workflow.
+All 40 discovered workbook definitions are available to the registry and template catalogue. Upload preview performs exact worksheet/header matching, macro rejection, row limits and explicit adapter-state reporting. Formats marked `ADAPTER_PENDING` or `VALIDATE_ONLY` cannot be committed. This is intentional: no import is allowed to bypass an existing domain service or workflow.
 
 The existing `BulkImportCentre` and `/api/v1/experience/*` contracts are unchanged.
 

@@ -6,6 +6,7 @@ use App\Modules\Foundation\Application\SessionService;
 use App\Modules\Foundation\Domain\User;
 use App\Modules\MasterData\Application\PartyService;
 use App\Shared\Visibility\OperationalVisibilityScope;
+use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
@@ -480,7 +481,7 @@ final class ExperienceController
         ][$value] ?? $value;
     }
 
-    private function insertPartyChildren(string $partyId, string $companyId, array $row, CarbonImmutable $now): void
+    private function insertPartyChildren(string $partyId, string $companyId, array $row, Carbon $now): void
     {
         $addressLine = $this->nullable($row['address_line_1'] ?? null);
         if ($addressLine !== null) {
