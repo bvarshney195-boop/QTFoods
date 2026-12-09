@@ -71,7 +71,8 @@ final class ExcelCentreController
         /** @var UploadedFile $file */
         $file = $request->file('file');
         abort_if(str_ends_with(strtolower($file->getClientOriginalName()), '.xlsm'), SymfonyResponse::HTTP_UNPROCESSABLE_ENTITY, 'Macro-enabled workbooks are not supported.');
-        $reader = IOFactory::createReaderForFile($file->getRealPath());
+        $extension = mb_strtolower($file->getClientOriginalExtension());
+        $reader = IOFactory::createReader($extension === 'xls' ? 'Xls' : 'Xlsx');
         $reader->setReadDataOnly(true);
         $workbook = $reader->load($file->getRealPath());
         $issues = [];
