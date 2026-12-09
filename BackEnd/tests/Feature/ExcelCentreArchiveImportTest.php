@@ -65,7 +65,7 @@ final class ExcelCentreArchiveImportTest extends TestCase
             'template_key' => '24b_customer_sales_invoices', 'file' => $workbook,
         ])->assertOk()->assertJsonPath('data.commit_allowed', false);
 
-        self::assertStringContainsString('domain adapter is not enabled', strtolower((string) $preview->json('data.issues.0.error')));
+        self::assertStringContainsString('shipment was not found', strtolower((string) $preview->json('data.issues.0.error')));
         self::assertSame(0, DB::table('sales_invoice_financials')->where('company_id', self::COMPANY)->where('invoice_number', 'INV-EXCEL-BLOCKED')->count());
         self::assertSame(0, DB::table('receivable_transactions')->where('company_id', self::COMPANY)->where('reference_number', 'INV-EXCEL-BLOCKED')->count());
     }

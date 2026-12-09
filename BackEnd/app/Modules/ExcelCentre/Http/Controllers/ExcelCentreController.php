@@ -312,6 +312,10 @@ final class ExcelCentreController
                         $data = $this->payablesData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $batch->template_key === '26_supplier_invoices' ? $this->accountsPayableService->createInvoice($data) : $this->accountsPayableService->createProposal($data);
                         $created[] = ['type' => $batch->template_key === '26_supplier_invoices' ? 'payable_invoice' : 'payment_proposal', 'id' => $result['id'] ?? null, 'code' => $data['ap_number'] ?? $data['proposal_number']];
+                    } elseif ($batch->template_key === '24b_customer_sales_invoices') {
+                        $data = $this->customerInvoiceData($staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = $this->orderToCashService->importCustomerInvoice($data);
+                        $created[] = ['type' => 'customer_invoice', 'id' => $result['id'] ?? null, 'code' => $data['invoice_number']];
                     } elseif (in_array($batch->template_key, ['23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments'], true)) {
                         $data = $this->salesTransactionData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = match ($batch->template_key) {
@@ -869,6 +873,32 @@ final class ExcelCentreController
         return $base + ['batch_number' => trim((string) $values['Batch Number *']), 'source_system' => trim((string) $values['Source System *']), 'posting_date' => trim((string) $values['Posting Date *']), 'rows' => $lines];
     }
 
+    private function customerInvoiceData(array $group, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $values = $group['values'] ?? [];
+        $shipmentNumber = trim((string) ($values['Shipment Number'] ?? ''));
+        abort_unless($shipmentNumber !== '', 422, 'Customer invoice import requires an existing dispatched Shipment Number.');
+        $shipment = DB::table('shipments')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('shipment_number', $shipmentNumber)->first();
+        abort_unless($shipment, 422, 'Shipment was not found in the active plant.');
+        $customer = $this->resolvePartyCode((string) $values['Customer *'], $context, true);
+        abort_unless((string) $shipment->party_id === (string) $customer, 422, 'Customer does not match the dispatched shipment.');
+        $itemId = $this->resolveItemCode((string) $values['Item (SKU) *'], $context);
+        $uom = strtoupper(trim((string) $values['Unit of measure *']));
+        $line = DB::table('shipment_lines')->where('shipment_id', $shipment->id)->where('item_id', $itemId)->where('uom_code', $uom)->first();
+        abort_unless($line, 422, 'Invoice item and unit do not match a dispatched shipment line.');
+        $paymentStatus = strtoupper(trim((string) ($values['Payment Status'] ?? 'UNPAID')));
+        abort_unless($paymentStatus === 'UNPAID', 422, 'Import customer invoices as UNPAID; use Customer Payments for settlement.');
+        return [
+            'company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId,
+            'permissions' => $this->sessions->permissions(request()->user(), request()), 'shipment_id' => $shipment->id, 'item_id' => $itemId,
+            'uom_code' => $uom, 'invoice_number' => trim((string) $values['Invoice Number *']), 'invoice_date' => trim((string) $values['Invoice Date *']),
+            'due_date' => trim((string) $values['Due Date *']), 'quantity' => (string) $values['Quantity *'], 'unit_price' => (string) $values['Unit Price *'],
+            'tax_rate' => (string) $values['Tax Rate % *'], 'invoice_total' => (string) $values['Invoice Total *'],
+            'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index,
+            'correlation_id' => request()->header('X-Correlation-ID'),
+        ];
+    }
+
     private function salesTransactionData(string $key, array $group, array $context, int $index, string $actorId, string $batchId): array
     {
         $values = $group['values'] ?? [];
@@ -1037,7 +1067,7 @@ final class ExcelCentreController
     private function groupConsolidatedRows(array $rows): array
     {
         $order = ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '11_purchase_orders', '12_gate_entry', '13_grn', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '18_demand_plan', '19_production_orders', '20_packing', '21_production_cost', '22_sales_leads', '23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '24b_customer_sales_invoices', '25_customer_payments', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import', '37_bill_archive'];
-        $groupKeys = ['07_price_list' => 'List Number *', '08_sales_contracts' => 'Contract Number *', '10_purchase_requisition' => 'Requisition number *', '11_purchase_orders' => 'Purchase-order number *', '13_grn' => 'GRN number *', '14_stock_count' => 'Operation number *', '15_stock_issue_return' => 'Operation number *', '16_stock_transfer' => 'Operation number *', '17_expiry_disposal' => 'Operation number *', '18_demand_plan' => 'Plan number *', '21_production_cost' => 'Cost number *', '23_sales_orders' => 'Order Number *', '23b_dispatch_delivery_pod' => 'Shipment Number *', '24_returns_claims' => 'Claim Number *', '25_customer_payments' => 'Receipt Number *', '26_supplier_invoices' => 'AP number *', '27_payment_proposals' => 'Proposal number *', '29_expenses' => 'Expense Number *', '30_journal_entries' => 'Journal Number *', '35_opening_balances' => 'Batch Number *', '36_historical_import' => 'Batch Number *'];
+        $groupKeys = ['07_price_list' => 'List Number *', '08_sales_contracts' => 'Contract Number *', '10_purchase_requisition' => 'Requisition number *', '11_purchase_orders' => 'Purchase-order number *', '13_grn' => 'GRN number *', '14_stock_count' => 'Operation number *', '15_stock_issue_return' => 'Operation number *', '16_stock_transfer' => 'Operation number *', '17_expiry_disposal' => 'Operation number *', '18_demand_plan' => 'Plan number *', '21_production_cost' => 'Cost number *', '23_sales_orders' => 'Order Number *', '23b_dispatch_delivery_pod' => 'Shipment Number *', '24_returns_claims' => 'Claim Number *', '24b_customer_sales_invoices' => 'Invoice Number *', '25_customer_payments' => 'Receipt Number *', '26_supplier_invoices' => 'AP number *', '27_payment_proposals' => 'Proposal number *', '29_expenses' => 'Expense Number *', '30_journal_entries' => 'Journal Number *', '35_opening_balances' => 'Batch Number *', '36_historical_import' => 'Batch Number *'];
         $byKey = [];
         foreach ($rows as $row) $byKey[(string) ($row['template_key'] ?? '')][] = $row;
         $result = [];
