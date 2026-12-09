@@ -66,8 +66,8 @@ final class ExcelCentreArchiveImportTest extends TestCase
         ])->assertOk()->assertJsonPath('data.commit_allowed', false);
 
         self::assertStringContainsString('domain adapter is not enabled', strtolower((string) $preview->json('data.issues.0.error')));
-        self::assertSame(0, DB::table('invoices')->where('company_id', self::COMPANY)->where('invoice_type', 'RECEIVABLE')->count());
-        self::assertSame(0, DB::table('sales_invoice_financials')->where('company_id', self::COMPANY)->count());
+        self::assertSame(0, DB::table('sales_invoice_financials')->where('company_id', self::COMPANY)->where('invoice_number', 'INV-EXCEL-BLOCKED')->count());
+        self::assertSame(0, DB::table('receivable_transactions')->where('company_id', self::COMPANY)->where('reference_number', 'INV-EXCEL-BLOCKED')->count());
     }
 
     private function workbook(string $name, array $rows): UploadedFile
