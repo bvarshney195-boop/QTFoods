@@ -54,20 +54,20 @@ final class ExcelCentreArchiveImportTest extends TestCase
         self::assertTrue(Storage::disk('private')->exists($archive->storage_path));
     }
 
-    public function test_customer_invoice_workbook_is_fail_closed_without_creating_a_financial_record(): void
+    public function test_customer_invoice_workbook_can_create_a_standalone_receivable_without_shipment(): void
     {
         $workbook = $this->workbook('customer-invoices.xlsx', [
             ['Invoice Number *', 'Invoice Date *', 'Due Date *', 'Customer *', 'Sales Order Number', 'Shipment Number', 'Item (SKU) *', 'Unit of measure *', 'Quantity *', 'Unit Price *', 'Discount Percent', 'Tax Rate % *', 'Invoice Total *', 'Payment Status', 'Notes'],
-            ['INV-EXCEL-BLOCKED', '2026-12-01', '2027-01-01', 'CUSTOMER-001', '', 'SHIP-001', 'SKU-001', 'EA', '1', '100', '0', '18', '118', 'UNPAID', 'Must follow dispatch workflow'],
+            ['INV-EXCEL-STANDALONE', '2026-12-01', '2027-01-01', 'CUSTOMER-001', '', '', 'SKU-001', 'EA', '1', '100', '0', '18', '118', 'UNPAID', 'Standalone historical customer invoice'],
         ]);
 
         $preview = $this->withHeader('Accept', 'application/json')->post('/api/v1/excel-centre/imports/preview', [
             'template_key' => '24b_customer_sales_invoices', 'file' => $workbook,
-        ])->assertOk()->assertJsonPath('data.commit_allowed', false);
-
-        self::assertStringContainsString('domain adapter is not enabled', strtolower((string) $preview->json('data.issues.0.error')));
-        self::assertSame(0, DB::table('sales_invoice_financials')->where('company_id', self::COMPANY)->where('invoice_number', 'INV-EXCEL-BLOCKED')->count());
-        self::assertSame(0, DB::table('receivable_transactions')->where('company_id', self::COMPANY)->where('reference_number', 'INV-EXCEL-BLOCKED')->count());
+        ])->assertOk()->assertJsonPath('data.commit_allowed', true);
+        $batchId = (string) $preview->json('data.id');
+        $this->postJson('/api/v1/excel-centre/imports/'.$batchId.'/commit')->assertOk()->assertJsonPath('data.created_count', 1);
+        self::assertSame(1, DB::table('sales_invoice_financials')->where('company_id', self::COMPANY)->where('invoice_number', 'INV-EXCEL-STANDALONE')->whereNull('shipment_id')->count());
+        self::assertSame(1, DB::table('receivable_transactions')->where('company_id', self::COMPANY)->where('reference_number', 'INV-EXCEL-STANDALONE')->count());
     }
 
     private function workbook(string $name, array $rows): UploadedFile

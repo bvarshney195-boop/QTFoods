@@ -539,12 +539,15 @@ final class OrderToCashQuery
     private function receivableBase(array $scope, array $permissions): Builder
     {
         $query = DB::table('sales_invoice_financials as invoice')->join('parties as customer', 'customer.id', '=', 'invoice.party_id')
-            ->join('shipments as shipment', 'shipment.id', '=', 'invoice.shipment_id')
+            ->leftJoin('shipments as shipment', 'shipment.id', '=', 'invoice.shipment_id')
             ->leftJoin('sales_orders as orders', 'orders.id', '=', 'invoice.sales_order_id')
             ->where('invoice.company_id', $scope['company_id'])->where('invoice.plant_id', $scope['plant_id'])
             ->select(['invoice.*', 'customer.code as customer_code', 'customer.display_name as customer_name',
                 'shipment.shipment_number', 'orders.order_number']);
-        $this->visibility->apply($query, 'SHIPMENT', 'shipment.id', $permissions, null, 'receivable_shipment_visibility', false);
+        $query->where(function (Builder $visible) use ($permissions): void {
+            $visible->whereNull('invoice.shipment_id');
+            $this->visibility->apply($visible, 'SHIPMENT', 'shipment.id', $permissions, null, 'receivable_shipment_visibility', false);
+        });
         $this->visibility->apply($query, 'SALES_ORDER', 'orders.id', $permissions, null, 'receivable_order_visibility', false);
 
         return $query;
