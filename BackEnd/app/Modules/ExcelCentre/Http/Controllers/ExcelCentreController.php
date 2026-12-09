@@ -346,7 +346,7 @@ final class ExcelCentreController
                         $path = (string) ($staged['attachment_path'] ?? '');
                         abort_unless($path !== '' && Storage::disk('local')->exists($path), 422, 'The staged archive attachment is no longer available. Re-upload the workbook and attachment.');
                         $absolutePath = Storage::disk('local')->path($path);
-                        $attachment = new \Symfony\Component\HttpFoundation\File\UploadedFile(
+                        $attachment = new UploadedFile(
                             $absolutePath,
                             (string) ($staged['attachment_name'] ?? basename($absolutePath)),
                             mime_content_type($absolutePath) ?: null,
