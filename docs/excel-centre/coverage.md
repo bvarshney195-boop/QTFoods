@@ -4,16 +4,16 @@ The authoritative filename/header registry is `BackEnd/app/Modules/ExcelCentre/A
 
 | Format group | Files | Registry | Preview | Commit/export adapter |
 |---|---:|---|---|---|
-| Master Data and Commercial | 9 | Complete | Exact header validation | Pending domain adapter verification |
-| Procurement | 4 | Complete | Exact header validation | Pending domain adapter verification |
-| Inventory | 4 | Complete | Exact header validation | Pending domain adapter verification |
-| Manufacturing | 4 | Complete | Exact header validation | Pending domain adapter verification |
-| Sales and CRM | 6 | Complete | Exact header validation | Pending domain adapter verification |
-| Finance and Accounts | 7 | Complete | Exact header validation | Pending domain adapter verification |
-| HR and Payroll | 2 | Complete | Exact header validation | Pending domain adapter verification |
-| Migration and Archive | 3 | Complete | Exact header validation | Pending domain adapter verification |
-| Consolidated workbook | 1 | Complete | Catalogue validation | Pending dependency-aware adapter |
+| Master Data and Commercial | 9 | Complete | Exact headers + service adapters | Import/export available |
+| Procurement | 4 | Complete | Exact headers + service adapters | Import/export available |
+| Inventory | 4 | Complete | Exact headers + service adapters | Import/export available |
+| Manufacturing | 4 | Complete | Exact headers + service adapters | Import/export available |
+| Sales and CRM | 6 | Complete | Exact headers + service adapters | 5 import/export available; customer invoice export-only |
+| Finance and Accounts | 7 | Complete | Exact headers + service adapters | Import/export available |
+| HR and Payroll | 2 | Complete | Exact headers + service adapters | Import/export available |
+| Migration and Archive | 3 | Complete | Exact headers + service adapters | Opening/historical import/export; bill archive export-only |
+| Consolidated workbook | 1 | Complete | Permission-filtered multi-sheet validation | Dependency-ordered import; export remains pending |
 
 Total discovered: 40 workbook files (39 individual formats plus one consolidated catalogue workbook).
 
-No format is presented as fully operational until its adapter calls the corresponding existing service, preserves workflow state, is idempotent, and has a passing feature test.
+The registry currently reports 37 individual formats as import-enabled, 39 individual formats as export-enabled, two individual formats as export-only, and the consolidated workbook as import-enabled with permission-filtered multi-sheet execution. The remaining import/export limitations are explicit and fail-closed; no format is enabled merely because its headers validate.

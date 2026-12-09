@@ -12,7 +12,7 @@ The supplied directory contains 39 individual workbooks and `All_ERP_Data_Format
 
 ## Current safe status
 
-All 40 discovered workbook definitions are available to the registry and template catalogue. Upload preview performs exact worksheet/header matching, macro rejection, row limits and explicit adapter-state reporting. Formats marked `ADAPTER_PENDING` or `VALIDATE_ONLY` cannot be committed. This is intentional: no import is allowed to bypass an existing domain service or workflow.
+All 40 discovered workbook definitions are available to the registry and template catalogue. The 37 operational individual formats support import execution through existing domain services; all 39 individual formats have governed export adapters. `All_ERP_Data_Formats.xlsx` supports permission-filtered multi-sheet preview and dependency-ordered commit. `24B_Customer_Sales_Invoices.xlsx` remains export-only because the current ERP creates receivable invoices as part of dispatch, and `37_Bill_Archive.xlsx` remains export-only because its supplied local-file-path field cannot safely upload the document itself. Formats marked `ADAPTER_PENDING` or `VALIDATE_ONLY` cannot be committed. This is intentional: no import is allowed to bypass an existing domain service or workflow.
 
 The existing `BulkImportCentre` and `/api/v1/experience/*` contracts are unchanged.
 
