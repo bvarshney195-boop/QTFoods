@@ -11,9 +11,9 @@ The authoritative filename/header registry is `BackEnd/app/Modules/ExcelCentre/A
 | Sales and CRM | 6 | Complete | Exact headers + service adapters | 5 import/export available; customer invoice export-only |
 | Finance and Accounts | 7 | Complete | Exact headers + service adapters | Import/export available |
 | HR and Payroll | 2 | Complete | Exact headers + service adapters | Import/export available |
-| Migration and Archive | 3 | Complete | Exact headers + service adapters | Opening/historical import/export; bill archive export-only |
+| Migration and Archive | 3 | Complete | Exact headers + service adapters | Opening/historical/bill-archive import/export; archive attachments are filename-matched and service-backed |
 | Consolidated workbook | 1 | Complete | Permission-filtered multi-sheet validation | Dependency-ordered import and populated export |
 
 Total discovered: 40 workbook files (39 individual formats plus one consolidated catalogue workbook).
 
-The registry currently reports 37 individual formats as import-enabled, all 39 individual formats as export-enabled, two individual formats as export-only, and the consolidated workbook as import-enabled/export-enabled with permission-filtered multi-sheet execution. The remaining import limitations are explicit and fail-closed; no format is enabled merely because its headers validate.
+The registry currently reports 39 individual formats as import-enabled, all 39 individual formats as export-enabled, and one individual format as export-only. Bill archive imports require separately uploaded attachments whose basenames match the workbook path column; customer sales invoice import remains blocked because the ERP creates receivable invoices through dispatch. The consolidated workbook is import-enabled/export-enabled with permission-filtered multi-sheet execution. No format is enabled merely because its headers validate.

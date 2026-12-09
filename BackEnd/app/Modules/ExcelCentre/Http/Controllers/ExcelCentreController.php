@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -124,7 +125,12 @@ final class ExcelCentreController
     public function preview(Request $request): array
     {
         $this->enabled();
-        $request->validate(['template_key' => ['required','string'], 'file' => ['required','file','mimes:xls,xlsx','max:'.config('excel_centre.max_upload_kilobytes', 10240)]]);
+        $request->validate([
+            'template_key' => ['required','string'],
+            'file' => ['required','file','mimes:xls,xlsx','max:'.config('excel_centre.max_upload_kilobytes', 10240)],
+            'attachments' => ['nullable', 'array', 'max:100'],
+            'attachments.*' => ['file', 'max:20480', 'mimes:pdf,png,jpg,jpeg,csv,txt'],
+        ]);
         $template = ExcelTemplateRegistry::find((string) $request->string('template_key'));
         abort_unless($template !== null, SymfonyResponse::HTTP_UNPROCESSABLE_ENTITY, 'Unknown Excel format.');
         $this->authorizeTemplate($template, 'ACTION:EXCEL-CENTRE:UPLOAD');
@@ -168,8 +174,9 @@ final class ExcelCentreController
             }
             $totalRows = count($rows);
             if ($totalRows > (int) config('excel_centre.max_rows', 10000)) $issues[] = ['worksheet' => null, 'row' => null, 'column' => null, 'existing_value' => $totalRows, 'error' => 'Workbook row limit exceeded.', 'suggestion' => 'Split the workbook into smaller imports.'];
-            $workbook->disconnectWorksheets();
             $id = (string) Str::uuid();
+            $this->stageArchiveAttachments($request, $rows, $issues, $id);
+            $workbook->disconnectWorksheets();
             DB::table('excel_centre_import_batches')->insert([
                 'id' => $id, 'user_id' => (string) $request->user()->id, 'company_id' => (string) ($context['company_id'] ?? ''), 'plant_id' => $context['plant_id'] ?? null,
                 'template_key' => $template['key'], 'file_name' => $file->getClientOriginalName(), 'status' => $issues === [] ? 'VALID' : 'INVALID',
@@ -200,12 +207,14 @@ final class ExcelCentreController
                 break;
             }
         }
+        $batchId = (string) Str::uuid();
+        if ($template['key'] === '37_bill_archive') $this->stageArchiveAttachments($request, $rows, $issues, $batchId);
         $workbook->disconnectWorksheets();
 
         if (! in_array($template['import_status'], ['AVAILABLE'], true)) {
             $issues[] = ['worksheet' => null, 'row' => null, 'column' => null, 'existing_value' => $template['import_status'], 'error' => 'This format is registered but its domain adapter is not enabled yet; no records can be committed.', 'suggestion' => 'Use a format marked operational by the administrator.'];
         }
-        $id = (string) Str::uuid();
+        $id = $batchId;
         DB::table('excel_centre_import_batches')->insert([
             'id' => $id, 'user_id' => (string) $request->user()->id, 'company_id' => (string) ($context['company_id'] ?? ''), 'plant_id' => $context['plant_id'] ?? null,
             'template_key' => $template['key'], 'file_name' => $file->getClientOriginalName(), 'status' => $issues === [] ? 'VALID' : 'INVALID',
@@ -234,7 +243,10 @@ final class ExcelCentreController
     {
         $this->enabled();
         $context = request()->attributes->get('erp.context', []);
-        $created = DB::transaction(function () use ($id, $context): array {
+        $attachmentPaths = [];
+        $archiveStoragePaths = [];
+        try {
+            $created = DB::transaction(function () use ($id, $context, &$attachmentPaths, &$archiveStoragePaths): array {
             $batch = DB::table('excel_centre_import_batches')->where('id', $id)->where('user_id', request()->user()->id)->lockForUpdate()->first();
             abort_unless($batch !== null, 404, 'Excel import batch not found.');
             abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
@@ -243,8 +255,9 @@ final class ExcelCentreController
             $this->authorizeTemplate($batchTemplate, 'ACTION:EXCEL-CENTRE:COMMIT');
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
-            abort_unless($batch->template_key === 'all_erp_data_formats' || in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '11_purchase_orders', '12_gate_entry', '13_grn', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '18_demand_plan', '19_production_orders', '20_packing', '21_production_cost', '22_sales_leads', '23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            abort_unless($batch->template_key === 'all_erp_data_formats' || in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '11_purchase_orders', '12_gate_entry', '13_grn', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '18_demand_plan', '19_production_orders', '20_packing', '21_production_cost', '22_sales_leads', '23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '24b_customer_sales_invoices', '25_customer_payments', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import', '37_bill_archive'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
             $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
+            $attachmentPaths = array_values(array_filter(array_map(static fn (array $row): ?string => $row['attachment_path'] ?? null, $rows)));
             $batchTemplateKey = (string) $batch->template_key;
             if ($batchTemplateKey === 'all_erp_data_formats') {
                 $rows = $this->groupConsolidatedRows($rows);
@@ -329,6 +342,30 @@ final class ExcelCentreController
                         $data = $this->migrationFinanceData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $batch->template_key === '35_opening_balances' ? $this->financeSupplementService->createOpeningBalance($data) : $this->financeSupplementService->createLegacyImport($data);
                         $created[] = ['type' => $batch->template_key === '35_opening_balances' ? 'opening_balance_batch' : 'legacy_import_batch', 'id' => $result['id'] ?? null, 'code' => $data['batch_number']];
+                    } elseif ($batch->template_key === '37_bill_archive') {
+                        $path = (string) ($staged['attachment_path'] ?? '');
+                        abort_unless($path !== '' && Storage::disk('local')->exists($path), 422, 'The staged archive attachment is no longer available. Re-upload the workbook and attachment.');
+                        $absolutePath = Storage::disk('local')->path($path);
+                        $attachment = new \Symfony\Component\HttpFoundation\File\UploadedFile(
+                            $absolutePath,
+                            (string) ($staged['attachment_name'] ?? basename($absolutePath)),
+                            mime_content_type($absolutePath) ?: null,
+                            null,
+                            true,
+                        );
+                        $values = $staged['values'];
+                        $invoiceId = trim((string) ($values['Related invoice ID'] ?? '')) ?: null;
+                        $data = [
+                            'company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => (string) request()->user()->id,
+                            'permissions' => $context['permissions'] ?? [], 'idempotency_key' => 'excel-centre:'.$batch->id.':'.$index,
+                            'correlation_id' => 'excel-centre:'.$batch->id, 'document_number' => trim((string) $values['Document number *']),
+                            'invoice_id' => $invoiceId, 'document_type' => strtoupper(trim((string) $values['Document type *'])),
+                            'document_date' => trim((string) $values['Document date *']), 'retain_until' => trim((string) $values['Retain until *']),
+                            'notes' => trim((string) ($values['Notes'] ?? '')) ?: null,
+                        ];
+                        $result = $this->financeSupplementService->archive($attachment, $data);
+                        if (! empty($result['id'])) $archiveStoragePaths[] = DB::table('bill_archive_documents')->where('id', $result['id'])->value('storage_path');
+                        $created[] = ['type' => 'bill_archive_document', 'id' => $result['id'] ?? null, 'code' => $data['document_number']];
                     } elseif ($batch->template_key === '22_sales_leads') {
                         $data = $this->leadData($staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $this->orderToCashService->createLead($data);
@@ -350,7 +387,13 @@ final class ExcelCentreController
             }
             DB::table('excel_centre_import_batches')->where('id', $batch->id)->update(['status' => 'COMMITTED', 'created_entities_json' => json_encode($created, JSON_THROW_ON_ERROR), 'committed_at' => now(), 'record_version' => ((int) $batch->record_version) + 1, 'updated_at' => now()]);
             return $created;
-        });
+            });
+        } catch (\Throwable $exception) {
+            $disk = (string) config('qtfoods.private_document_disk', 'private');
+            foreach (array_filter($archiveStoragePaths) as $archiveStoragePath) Storage::disk($disk)->delete($archiveStoragePath);
+            throw $exception;
+        }
+        foreach ($attachmentPaths as $attachmentPath) Storage::disk('local')->delete($attachmentPath);
         return ['data' => ['id' => $id, 'status' => 'COMMITTED', 'created_count' => count($created), 'created_entities' => $created]];
     }
 
@@ -476,6 +519,20 @@ final class ExcelCentreController
         if (in_array($key, ['18_demand_plan', '19_production_orders', '20_packing', '21_production_cost'], true)) $issues = array_merge($issues, $this->validateManufacturingRow($key, $row, $worksheet, $rowNumber));
         if (in_array($key, ['11_purchase_orders', '12_gate_entry', '13_grn'], true)) $issues = array_merge($issues, $this->validateProcurementRow($key, $row, $worksheet, $rowNumber));
         if (in_array($key, ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $issues = array_merge($issues, $this->validateInventoryRow($key, $row, $context, $worksheet, $rowNumber));
+        if ($key === '37_bill_archive') $issues = array_merge($issues, $this->validateArchiveRow($row, $context, $worksheet, $rowNumber));
+        return $issues;
+    }
+
+    private function validateArchiveRow(array $row, array $context, string $worksheet, int $rowNumber): array
+    {
+        $issues = [];
+        foreach (['Document number *', 'Document type *', 'Document date *', 'Retain until *', 'Local PDF/Scan File Path *'] as $column) {
+            if (trim((string) ($row[$column] ?? '')) === '') $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null];
+        }
+        $type = strtoupper(trim((string) ($row['Document type *'] ?? '')));
+        if ($type !== '' && ! in_array($type, FinanceSupplementService::DOCUMENT_TYPES, true)) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Document type *', 'existing_value' => $type, 'error' => 'Document type is not supported by the archive service.', 'suggestion' => implode(', ', FinanceSupplementService::DOCUMENT_TYPES)];
+        $invoiceId = trim((string) ($row['Related invoice ID'] ?? ''));
+        if ($invoiceId !== '' && (! Str::isUuid($invoiceId) || ! DB::table('invoices')->where('id', $invoiceId)->where('company_id', $context['company_id'] ?? '')->where('plant_id', $context['plant_id'] ?? null)->exists())) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Related invoice ID', 'existing_value' => $invoiceId, 'error' => 'Related invoice ID must reference an invoice in the active company and plant.', 'suggestion' => 'Use an existing invoice UUID or leave the field blank.'];
         return $issues;
     }
 
@@ -517,6 +574,58 @@ final class ExcelCentreController
         if ($key === '05_recipes' && ! DB::table('items')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('code', strtoupper(trim((string) ($row['Output SKU *'] ?? ''))))->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Output SKU *', 'existing_value' => $row['Output SKU *'] ?? null, 'error' => 'Output SKU code does not exist.', 'suggestion' => 'Import the SKU first.'];
         if ($key === '06_production_steps' && ! DB::table('catalog_items')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('code', strtoupper(trim((string) ($row['Catalog item *'] ?? ''))))->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Catalog item *', 'existing_value' => $row['Catalog item *'] ?? null, 'error' => 'Catalog item code does not exist.', 'suggestion' => 'Import the item first.'];
         return $issues;
+    }
+
+    private function stageArchiveAttachments(Request $request, array &$rows, array &$issues, string $batchId): void
+    {
+        $attachments = $request->file('attachments', []);
+        if ($attachments instanceof UploadedFile) $attachments = [$attachments];
+        $attachments = is_array($attachments) ? array_values(array_filter($attachments)) : [];
+        $byName = [];
+        foreach ($attachments as $attachment) {
+            $name = strtolower(basename(str_replace('\\', '/', $attachment->getClientOriginalName())));
+            if (isset($byName[$name])) {
+                $issues[] = ['worksheet' => null, 'row' => null, 'column' => 'attachments', 'existing_value' => $attachment->getClientOriginalName(), 'error' => 'Attachment filenames must be unique.', 'suggestion' => 'Rename duplicate attachments and upload again.'];
+                continue;
+            }
+            $byName[$name] = $attachment;
+        }
+        $matched = [];
+        foreach ($rows as $index => &$staged) {
+            if (($staged['template_key'] ?? '37_bill_archive') !== '37_bill_archive') continue;
+            $values = $staged['values'] ?? [];
+            $reference = trim((string) ($values['Local PDF/Scan File Path *'] ?? ''));
+            $name = strtolower(basename(str_replace('\\', '/', $reference)));
+            if ($name === '' || ! isset($byName[$name])) {
+                $issues[] = ['worksheet' => $staged['worksheet'] ?? null, 'row' => $staged['row_number'] ?? null, 'column' => 'Local PDF/Scan File Path *', 'existing_value' => $reference, 'error' => 'The workbook reference must match an uploaded PDF/scan attachment filename.', 'suggestion' => 'Upload the document with the same basename shown in the workbook.'];
+                continue;
+            }
+            if (isset($matched[$name])) {
+                $issues[] = ['worksheet' => $staged['worksheet'] ?? null, 'row' => $staged['row_number'] ?? null, 'column' => 'Local PDF/Scan File Path *', 'existing_value' => $reference, 'error' => 'One attachment cannot be used for multiple archive records.', 'suggestion' => 'Upload a separate document for each archive row.'];
+                continue;
+            }
+            $matched[$name] = true;
+            $staged['_archive_attachment'] = $byName[$name];
+        }
+        unset($staged);
+        if ($issues !== []) {
+            foreach ($rows as &$staged) unset($staged['_archive_attachment']);
+            unset($staged);
+            return;
+        }
+        foreach ($rows as &$staged) {
+            if (($staged['template_key'] ?? '37_bill_archive') !== '37_bill_archive') continue;
+            /** @var UploadedFile $attachment */
+            $attachment = $staged['_archive_attachment'];
+            $originalName = basename(str_replace('\\', '/', $attachment->getClientOriginalName()));
+            $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $originalName) ?: 'archive-document';
+            $path = Storage::disk('local')->putFileAs('excel-centre/'.$batchId, $attachment, Str::uuid().'-'.$safeName);
+            abort_unless($path !== false, 422, 'The archive attachment could not be staged securely.');
+            $staged['attachment_path'] = $path;
+            $staged['attachment_name'] = $originalName;
+            unset($staged['_archive_attachment']);
+        }
+        unset($staged);
     }
 
     private function validateRequisitionRow(array $row, string $worksheet, int $rowNumber): array
@@ -927,7 +1036,7 @@ final class ExcelCentreController
 
     private function groupConsolidatedRows(array $rows): array
     {
-        $order = ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '11_purchase_orders', '12_gate_entry', '13_grn', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '18_demand_plan', '19_production_orders', '20_packing', '21_production_cost', '22_sales_leads', '23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import'];
+        $order = ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '11_purchase_orders', '12_gate_entry', '13_grn', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '18_demand_plan', '19_production_orders', '20_packing', '21_production_cost', '22_sales_leads', '23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '24b_customer_sales_invoices', '25_customer_payments', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import', '37_bill_archive'];
         $groupKeys = ['07_price_list' => 'List Number *', '08_sales_contracts' => 'Contract Number *', '10_purchase_requisition' => 'Requisition number *', '11_purchase_orders' => 'Purchase-order number *', '13_grn' => 'GRN number *', '14_stock_count' => 'Operation number *', '15_stock_issue_return' => 'Operation number *', '16_stock_transfer' => 'Operation number *', '17_expiry_disposal' => 'Operation number *', '18_demand_plan' => 'Plan number *', '21_production_cost' => 'Cost number *', '23_sales_orders' => 'Order Number *', '23b_dispatch_delivery_pod' => 'Shipment Number *', '24_returns_claims' => 'Claim Number *', '25_customer_payments' => 'Receipt Number *', '26_supplier_invoices' => 'AP number *', '27_payment_proposals' => 'Proposal number *', '29_expenses' => 'Expense Number *', '30_journal_entries' => 'Journal Number *', '35_opening_balances' => 'Batch Number *', '36_historical_import' => 'Batch Number *'];
         $byKey = [];
         foreach ($rows as $row) $byKey[(string) ($row['template_key'] ?? '')][] = $row;

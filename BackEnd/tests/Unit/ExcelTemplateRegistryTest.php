@@ -19,8 +19,8 @@ final class ExcelTemplateRegistryTest extends TestCase
             $this->assertNotEmpty($template['headers']);
             $this->assertSame(array_values($template['headers']), $template['headers']);
         }
-        $this->assertSame(38, count(array_filter($templates, static fn (array $template): bool => $template['import_status'] === 'AVAILABLE')));
-        $this->assertSame(2, count(array_filter($templates, static fn (array $template): bool => $template['import_status'] === 'ADAPTER_PENDING')));
+        $this->assertSame(39, count(array_filter($templates, static fn (array $template): bool => $template['import_status'] === 'AVAILABLE')));
+        $this->assertSame(1, count(array_filter($templates, static fn (array $template): bool => $template['import_status'] === 'ADAPTER_PENDING')));
         $this->assertSame(0, count(array_filter($templates, static fn (array $template): bool => $template['import_status'] === 'VALIDATE_ONLY')));
         $this->assertSame(40, count(array_filter($templates, static fn (array $template): bool => $template['export_status'] === 'AVAILABLE')));
     }
