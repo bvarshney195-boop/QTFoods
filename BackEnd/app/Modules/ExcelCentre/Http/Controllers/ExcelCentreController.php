@@ -59,7 +59,7 @@ final class ExcelCentreController
     {
         $this->enabled();
         $permissions = $this->sessions->permissions(request()->user(), request());
-        return ['data' => array_values(array_filter(ExcelTemplateRegistry::all(), fn (array $template): bool => $this->hasTemplatePermissions($template, $permissions, 'ACTION:EXCEL-CENTRE:DOWNLOAD-TEMPLATE')))];
+        return ['data' => array_values(array_filter(ExcelTemplateRegistry::all(), fn (array $template): bool => $this->hasTemplatePermissions($template, $permissions, 'ACTION:EXCEL-CENTRE:DOWNLOAD-TEMPLATE') || $this->hasTemplatePermissions($template, $permissions, 'ACTION:EXCEL-CENTRE:EXPORT') || $this->hasTemplatePermissions($template, $permissions, 'ACTION:EXCEL-CENTRE:UPLOAD')))];
     }
 
     public function downloadTemplate(string $key): BinaryFileResponse
