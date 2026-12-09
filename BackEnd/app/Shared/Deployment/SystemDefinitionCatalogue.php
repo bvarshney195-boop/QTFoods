@@ -58,7 +58,7 @@ final class SystemDefinitionCatalogue
             'PACK-RUN', 'FG-LOT', 'TRACE-CASE', 'COST-BATCH', 'CRM-LEAD', 'CRM-PRICE', 'CRM-ORDER', 'CON-WORK',
             'DSP-PICK', 'DSP-LOAD', 'DSP-POD', 'RET-CASE', 'RET-UNSOLD', 'FIN-AR', 'BI-PROFIT', 'FIN-AP', 'FIN-EXP',
             'FIN-GL', 'COST-OH', 'ASSET-REG', 'HR-PAY', 'ENG-MNT', 'SCALE-PLANT', 'PORTAL-EXT', 'OPT-PLAN',
-            'FIN-SIM', 'FIN-ADJ', 'FIN-LEGACY', 'FIN-ARCH', 'FIN-OPEN', 'FIN-SUP',
+            'FIN-SIM', 'FIN-ADJ', 'FIN-LEGACY', 'FIN-ARCH', 'FIN-OPEN', 'FIN-SUP', 'EXCEL-CENTRE',
         ];
     }
 
@@ -373,6 +373,10 @@ final class SystemDefinitionCatalogue
         $reports = ['ACTION:BI-REP:RUN', 'ACTION:BI-REP:EXPORT'];
         $adminOnly = [
             'ACTION:WRK-HOME:MANAGE',
+            'ACTION:EXCEL-CENTRE:DOWNLOAD-TEMPLATE', 'ACTION:EXCEL-CENTRE:UPLOAD',
+            'ACTION:EXCEL-CENTRE:VALIDATE', 'ACTION:EXCEL-CENTRE:COMMIT',
+            'ACTION:EXCEL-CENTRE:EXPORT', 'ACTION:EXCEL-CENTRE:VIEW-HISTORY',
+            'ACTION:EXCEL-CENTRE:ROLLBACK',
             'ACTION:PUR-REQ:APPROVE-HIGH',
             'ACTION:PUR-REQ:APPROVE-ESCALATED',
             'ACTION:ADM-ORG:CREATE',
