@@ -58,7 +58,7 @@ final class ExcelTemplateRegistry
             $templates[$key] = compact('key','filename','module','name','screen','headers') + [
                 'version' => '1.0',
                 'description' => "$name import/export format from the supplied ERP workbook package.",
-                'import_status' => in_array($screen, ['MD-PARTY', 'MD-BRAND', 'MD-ITEM', 'MD-SKU', 'MD-REC', 'MD-ROUTE', 'PUR-REQ'], true) ? 'AVAILABLE' : 'ADAPTER_PENDING',
+                'import_status' => in_array($screen, ['MD-PARTY', 'MD-BRAND', 'MD-ITEM', 'MD-SKU', 'MD-REC', 'MD-ROUTE', 'PUR-REQ'], true) || $filename === '28_Bank_Accounts.xlsx' ? 'AVAILABLE' : 'ADAPTER_PENDING',
                 'export_status' => 'ADAPTER_PENDING',
                 'required_permissions' => ["SCREEN:EXCEL-CENTRE:VIEW", 'ACTION:EXCEL-CENTRE:UPLOAD', "SCREEN:{$screen}:VIEW"],
             ];

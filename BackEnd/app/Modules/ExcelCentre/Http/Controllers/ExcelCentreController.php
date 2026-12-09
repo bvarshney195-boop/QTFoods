@@ -7,6 +7,7 @@ use App\Modules\Foundation\Application\SessionService;
 use App\Modules\MasterData\Application\PartyService;
 use App\Modules\MasterData\Application\ProductMasterService;
 use App\Modules\Procurement\Application\PurchaseRequisitionService;
+use App\Modules\Finance\Application\FinanceOperationsService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Http\Request;
@@ -25,6 +26,7 @@ final class ExcelCentreController
         private readonly PartyService $partyService,
         private readonly ProductMasterService $productMasterService,
         private readonly PurchaseRequisitionService $purchaseRequisitionService,
+        private readonly FinanceOperationsService $financeOperationsService,
         private readonly SessionService $sessions,
     ) {}
 
@@ -98,6 +100,7 @@ final class ExcelCentreController
             if ($template['key'] === '01_customers_suppliers') $issues = array_merge($issues, $this->validatePartyRow($row, $worksheet->getTitle(), $rowNumber));
             if (in_array($template['key'], ['02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps'], true)) $issues = array_merge($issues, $this->validateProductRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
             if ($template['key'] === '10_purchase_requisition') $issues = array_merge($issues, $this->validateRequisitionRow($row, $worksheet->getTitle(), $rowNumber));
+            if ($template['key'] === '28_bank_accounts') $issues = array_merge($issues, $this->validateBankRow($row, $worksheet->getTitle(), $rowNumber));
             }
             $totalRows += count($rows);
             if ($totalRows > (int) config('excel_centre.max_rows', 10000)) {
@@ -146,7 +149,7 @@ final class ExcelCentreController
             abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
-            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '10_purchase_requisition'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '10_purchase_requisition', '28_bank_accounts'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
             $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
             if ($batch->template_key === '10_purchase_requisition') $rows = $this->groupRows($rows, 'Requisition number *');
             $created = [];
@@ -160,6 +163,10 @@ final class ExcelCentreController
                         $data = $this->requisitionData($staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $this->purchaseRequisitionService->create($data);
                         $created[] = ['type' => 'purchase_requisition', 'id' => $result['id'] ?? null, 'code' => $data['requisition_number']];
+                    } elseif ($batch->template_key === '28_bank_accounts') {
+                        $data = $this->bankData($staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = $this->financeOperationsService->upsertBankAccount(null, $data);
+                        $created[] = ['type' => 'bank_account', 'id' => $result['id'] ?? null, 'code' => $data['account_code']];
                     } else {
                         [$resource, $data] = $this->productData($batch->template_key, $staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $this->productMasterService->create($resource, $data);
@@ -258,6 +265,20 @@ final class ExcelCentreController
         $item = strtoupper(trim((string) ($row['Item *'] ?? '')));
         if ($item !== '' && ! DB::table('items')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('code', $item)->where('status', 'ACTIVE')->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Item *', 'existing_value' => $item, 'error' => 'Item code must reference an active item in the selected company.', 'suggestion' => 'Import or activate the item first.'];
         return $issues;
+    }
+
+    private function validateBankRow(array $row, string $worksheet, int $rowNumber): array
+    {
+        $issues = [];
+        foreach (['Account Code *', 'Bank Name *', 'Account Name *', 'Masked Account Number *', 'IFSC code *'] as $column) if (trim((string) ($row[$column] ?? '')) === '') $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null];
+        $code = strtoupper(trim((string) ($row['Account Code *'] ?? '')));
+        if ($code !== '' && DB::table('bank_accounts')->where('company_id', request()->attributes->get('erp.context')['company_id'] ?? '')->where('account_code', $code)->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Account Code *', 'existing_value' => $code, 'error' => 'Bank account code already exists in the selected company.', 'suggestion' => null];
+        return $issues;
+    }
+
+    private function bankData(array $row, array $context, int $index, string $actorId, string $batchId): array
+    {
+        return ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID'), 'account_code' => strtoupper(trim((string) $row['Account Code *'])), 'bank_name' => trim((string) $row['Bank Name *']), 'account_name' => trim((string) $row['Account Name *']), 'masked_account_number' => trim((string) $row['Masked Account Number *']), 'ifsc_code' => strtoupper(trim((string) $row['IFSC code *']))];
     }
 
     private function groupRows(array $rows, string $key): array
