@@ -9,6 +9,7 @@ use App\Modules\MasterData\Application\ProductMasterService;
 use App\Modules\Procurement\Application\PurchaseRequisitionService;
 use App\Modules\Finance\Application\FinanceOperationsService;
 use App\Modules\Sales\Application\OrderToCashService;
+use App\Modules\Inventory\Application\InventoryOperationService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Http\Request;
@@ -29,6 +30,7 @@ final class ExcelCentreController
         private readonly PurchaseRequisitionService $purchaseRequisitionService,
         private readonly FinanceOperationsService $financeOperationsService,
         private readonly OrderToCashService $orderToCashService,
+        private readonly InventoryOperationService $inventoryOperationService,
         private readonly SessionService $sessions,
     ) {}
 
@@ -83,6 +85,7 @@ final class ExcelCentreController
         $reader = IOFactory::createReader($extension === 'xls' ? 'Xls' : 'Xlsx');
         $reader->setReadDataOnly(true);
         $workbook = $reader->load($file->getRealPath());
+        $context = $request->attributes->get('erp.context', []);
         $issues = [];
         $rows = [];
         $totalRows = 0;
@@ -104,6 +107,7 @@ final class ExcelCentreController
             if ($template['key'] === '10_purchase_requisition') $issues = array_merge($issues, $this->validateRequisitionRow($row, $worksheet->getTitle(), $rowNumber));
             if (in_array($template['key'], ['28_bank_accounts', '29_expenses', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true)) $issues = array_merge($issues, $this->validateFinanceRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
             if ($template['key'] === '22_sales_leads') $issues = array_merge($issues, $this->validateLeadRow($row, $worksheet->getTitle(), $rowNumber));
+            if (in_array($template['key'], ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $issues = array_merge($issues, $this->validateInventoryRow($template['key'], $row, $context, $worksheet->getTitle(), $rowNumber));
             }
             $totalRows += count($rows);
             if ($totalRows > (int) config('excel_centre.max_rows', 10000)) {
@@ -117,7 +121,6 @@ final class ExcelCentreController
             $issues[] = ['worksheet' => null, 'row' => null, 'column' => null, 'existing_value' => $template['import_status'], 'error' => 'This format is registered but its domain adapter is not enabled yet; no records can be committed.', 'suggestion' => 'Use a format marked operational by the administrator.'];
         }
         $id = (string) Str::uuid();
-        $context = $request->attributes->get('erp.context', []);
         DB::table('excel_centre_import_batches')->insert([
             'id' => $id, 'user_id' => (string) $request->user()->id, 'company_id' => (string) ($context['company_id'] ?? ''), 'plant_id' => $context['plant_id'] ?? null,
             'template_key' => $template['key'], 'file_name' => $file->getClientOriginalName(), 'status' => $issues === [] ? 'VALID' : 'INVALID',
@@ -152,10 +155,13 @@ final class ExcelCentreController
             abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
-            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '10_purchase_requisition', '22_sales_leads', '28_bank_accounts', '29_expenses', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '22_sales_leads', '28_bank_accounts', '29_expenses', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
             $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
             if ($batch->template_key === '10_purchase_requisition') $rows = $this->groupRows($rows, 'Requisition number *');
+            if ($batch->template_key === '07_price_list') $rows = $this->groupRows($rows, 'List Number *');
+            if ($batch->template_key === '08_sales_contracts') $rows = $this->groupRows($rows, 'Contract Number *');
             if ($batch->template_key === '29_expenses') $rows = $this->groupRows($rows, 'Expense Number *');
+            if (in_array($batch->template_key, ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $rows = $this->groupRows($rows, 'Operation number *');
             $created = [];
             foreach ($rows as $index => $staged) {
                 if ($batch->template_key === '01_customers_suppliers') {
@@ -167,10 +173,22 @@ final class ExcelCentreController
                         $data = $this->requisitionData($staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $this->purchaseRequisitionService->create($data);
                         $created[] = ['type' => 'purchase_requisition', 'id' => $result['id'] ?? null, 'code' => $data['requisition_number']];
+                    } elseif (in_array($batch->template_key, ['07_price_list', '08_sales_contracts', '09_customer_credit'], true)) {
+                        $data = $this->commercialData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = match ($batch->template_key) {
+                            '07_price_list' => $this->orderToCashService->createPriceList($data),
+                            '08_sales_contracts' => $this->orderToCashService->createContract($data),
+                            default => $this->orderToCashService->upsertCreditProfile($data),
+                        };
+                        $created[] = ['type' => $result['type'] ?? $batch->template_key, 'id' => $result['id'] ?? null, 'code' => $data['list_number'] ?? $data['contract_number'] ?? $data['customer_party_id']];
                     } elseif ($batch->template_key === '22_sales_leads') {
                         $data = $this->leadData($staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $this->orderToCashService->createLead($data);
                         $created[] = ['type' => 'sales_lead', 'id' => $result['id'] ?? null, 'code' => $data['lead_number']];
+                    } elseif (in_array($batch->template_key, ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) {
+                        $data = $this->inventoryData($batch->template_key, $staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = $this->inventoryOperationService->create($data);
+                        $created[] = ['type' => 'inventory_operation', 'id' => $result['id'] ?? null, 'code' => $data['operation_number']];
                     } elseif (in_array($batch->template_key, ['28_bank_accounts', '29_expenses', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true)) {
                         [$method, $data, $type, $code] = $this->financeData($batch->template_key, $batch->template_key === '29_expenses' ? $staged : $staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $method === 'upsertBankAccount' ? $this->financeOperationsService->{$method}(null, $data) : $this->financeOperationsService->{$method}($data);
@@ -228,6 +246,20 @@ final class ExcelCentreController
         elseif ($key === '04_products_skus') foreach (DB::table('items')->where('company_id', $company)->orderBy('code')->get() as $r) { $catalog = DB::table('catalog_items')->where('id', $r->catalog_item_id)->value('code'); $add([$r->code, $r->status, $r->name, $catalog ?? '', $r->barcode ?? '', $r->pack_quantity, $r->pack_uom_code, $r->description ?? '']); }
         elseif ($key === '05_recipes') foreach (DB::table('recipes')->where('company_id', $company)->orderBy('code')->get() as $r) { $sku = DB::table('items')->where('id', $r->output_sku_id)->value('code'); $add([$r->code, $r->status, $r->name, $sku ?? '', $r->revision, $r->calculation_model, $r->basis_quantity, $r->basis_uom_code, $r->output_quantity, $r->output_uom_code, $r->yield_percent, '', '', '', '', '', '', '', '', $r->effective_from, $r->effective_to ?? '', $r->notes ?? '']); }
         elseif ($key === '06_production_steps') foreach (DB::table('production_routes')->where('company_id', $company)->orderBy('code')->get() as $r) { $item = DB::table('catalog_items')->where('id', $r->catalog_item_id)->value('code'); $add([$r->code, $r->status, $r->name, $item ?? '', $r->description ?? '']); }
+        elseif (in_array($key, ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) {
+            $positionLabel = static function (?string $id) use ($company, $plant): string {
+                if (! $id) return '';
+                $position = DB::table('stock_positions as position')->join('items as item', 'item.id', '=', 'position.item_id')->join('lots as lot', 'lot.id', '=', 'position.lot_id')->join('locations as location', 'location.id', '=', 'position.location_id')->where('position.id', $id)->where('position.company_id', $company)->where('position.plant_id', $plant)->select('item.code as item_code', 'lot.internal_lot_code as lot_code', 'location.code as location_code')->first();
+                return $position ? implode(' · ', [$position->item_code, $position->lot_code, $position->location_code]) : '';
+            };
+            foreach (DB::table('inventory_operations as operation')->join('inventory_operation_lines as line', 'line.operation_id', '=', 'operation.id')->where('operation.company_id', $company)->where('operation.plant_id', $plant)->orderBy('operation.operation_number')->orderBy('line.sequence_no')->get(['operation.operation_number','operation.operation_type','operation.reason_code','operation.notes','line.source_position_id','line.target_position_id','line.quantity_base','line.counted_quantity_base','line.adjustment_direction','line.notes as line_notes']) as $r) {
+                $source = $positionLabel($r->source_position_id); $target = $positionLabel($r->target_position_id);
+                if ($key === '14_stock_count') $add([$r->operation_number, $r->operation_type, $r->reason_code, $r->notes ?? '', $source, $r->counted_quantity_base ?? '', $r->quantity_base ?? '', $r->adjustment_direction ?? '', $r->line_notes ?? '']);
+                elseif ($key === '15_stock_issue_return') $add([$r->operation_number, $r->operation_type, $r->reason_code, $r->notes ?? '', $r->operation_type === 'ISSUE' ? $source : '', $r->operation_type === 'RETURN' ? $target : '', $r->quantity_base ?? '', $r->line_notes ?? '']);
+                elseif ($key === '16_stock_transfer') $add([$r->operation_number, $r->operation_type, $r->reason_code, $r->notes ?? '', $source, $target, $r->quantity_base ?? '', $r->line_notes ?? '']);
+                else $add([$r->operation_number, $r->operation_type, $r->reason_code, $r->notes ?? '', $source, $r->operation_type === 'EXPIRY' ? $target : '', $r->quantity_base ?? '', $r->line_notes ?? '']);
+            }
+        }
         elseif ($key === '22_sales_leads') foreach (DB::table('sales_leads')->where('company_id', $company)->when($plant, fn ($q) => $q->where('plant_id', $plant))->orderBy('lead_number')->get() as $r) { $customer = $r->customer_party_id ? DB::table('parties')->where('id', $r->customer_party_id)->value('code') : ''; $add([$r->lead_number, $customer, $r->company_name, $r->contact_name, $r->contact_email ?? '', $r->contact_phone ?? '', $r->source, $r->enquiry_date, $r->expected_close_date ?? '', $r->estimated_value, $r->notes ?? '']); }
         elseif ($key === '28_bank_accounts') foreach (DB::table('bank_accounts')->where('company_id', $company)->orderBy('account_code')->get() as $r) $add([$r->account_code, $r->bank_name, $r->account_name, $r->masked_account_number, $r->ifsc_code]);
         elseif ($key === '31_overhead_costs') foreach (DB::table('overhead_pools')->where('company_id', $company)->where('plant_id', $plant)->orderBy('pool_code')->get() as $r) { $account = DB::table('chart_accounts')->where('id', $r->expense_account_id)->value('account_code'); $add([$r->pool_code, $r->name, $account ?? '', $r->allocation_basis, $r->rate]); }
@@ -324,6 +356,135 @@ final class ExcelCentreController
         foreach (['Lead Number *', 'Company Name *', 'Contact Name *', 'Source *', 'Enquiry Date *', 'Estimated Value *'] as $column) if (trim((string) ($row[$column] ?? '')) === '') $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null];
         if (trim((string) ($row['Contact Email *'] ?? '')) === '' && trim((string) ($row['Contact Phone *'] ?? '')) === '') $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Contact Email *', 'existing_value' => null, 'error' => 'Contact email or phone is required.', 'suggestion' => null];
         return $issues;
+    }
+
+    private function inventoryData(string $key, array $group, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $rows = array_map(static fn (array $values): array => ['values' => $values], $group['line_values'] ?? [$group['values'] ?? []]);
+        $first = $rows[0]['values'] ?? [];
+        $type = trim((string) ($first['Operation type *'] ?? ''));
+        $operationNumber = trim((string) ($first['Operation number *'] ?? ''));
+        $lines = [];
+        foreach ($rows as $lineIndex => $staged) {
+            $row = $staged['values'] ?? [];
+            $sourceLabel = trim((string) ($row['Source position (SKU · Lot · Location) *'] ?? $row['Source position *'] ?? $row['Source position (when Issue)'] ?? ''));
+            $targetLabel = trim((string) ($row['Target position *'] ?? $row['Target position (Expiry only)'] ?? $row['Target position (when Return)'] ?? ''));
+            $sourceId = $sourceLabel === '' ? null : $this->resolveInventoryPosition($sourceLabel, $context);
+            $targetId = $targetLabel === '' ? null : $this->resolveInventoryPosition($targetLabel, $context);
+            if (($sourceLabel !== '' && ! $sourceId) || ($targetLabel !== '' && ! $targetId)) abort(422, 'One or more inventory positions could not be resolved in the active company and plant.');
+            $quantity = trim((string) ($row['Quantity *'] ?? $row['Adjustment Quantity (for Adjustment)'] ?? ''));
+            $lines[] = [
+                'source_position_id' => $sourceId,
+                'target_position_id' => $targetId,
+                'quantity_base' => $type === 'COUNT' ? null : $quantity,
+                'counted_quantity_base' => $type === 'COUNT' ? trim((string) ($row['Counted quantity (for Count)'] ?? '')) : null,
+                'adjustment_direction' => $type === 'ADJUSTMENT' ? trim((string) ($row['Direction (for Adjustment)'] ?? '')) : null,
+                'notes' => trim((string) ($row['Line note'] ?? '')) ?: null,
+            ];
+        }
+        return [
+            'company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId,
+            'operation_number' => $operationNumber, 'operation_type' => $type,
+            'reason_code' => trim((string) ($first['Reason code *'] ?? '')), 'notes' => trim((string) ($first['Notes'] ?? '')) ?: null,
+            'lines' => $lines, 'idempotency_key' => 'excel-centre:'.$batchId, 'correlation_id' => 'excel-centre:'.$batchId,
+            'permissions' => $context['permissions'] ?? [],
+        ];
+    }
+
+    private function resolveInventoryPosition(string $label, array $context): ?string
+    {
+        if (($context['company_id'] ?? null) === null || ($context['plant_id'] ?? null) === null) return null;
+        if (Str::isUuid($label)) return DB::table('stock_positions')->where('id', $label)->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->value('id');
+        $parts = array_values(array_filter(array_map('trim', preg_split('/\s*[·|]\s*/u', $label) ?: []), static fn ($part) => $part !== ''));
+        if (count($parts) !== 3) return null;
+        return DB::table('stock_positions as position')
+            ->join('items as item', 'item.id', '=', 'position.item_id')
+            ->join('lots as lot', 'lot.id', '=', 'position.lot_id')
+            ->join('locations as location', 'location.id', '=', 'position.location_id')
+            ->where('position.company_id', $context['company_id'])->where('position.plant_id', $context['plant_id'])
+            ->where('item.code', $parts[0])->where('lot.internal_lot_code', $parts[1])->where('location.code', $parts[2])
+            ->orderBy('position.id')->limit(2)->pluck('position.id')->count() === 1
+            ? (string) DB::table('stock_positions as position')->join('items as item', 'item.id', '=', 'position.item_id')->join('lots as lot', 'lot.id', '=', 'position.lot_id')->join('locations as location', 'location.id', '=', 'position.location_id')->where('position.company_id', $context['company_id'])->where('position.plant_id', $context['plant_id'])->where('item.code', $parts[0])->where('lot.internal_lot_code', $parts[1])->where('location.code', $parts[2])->value('position.id')
+            : null;
+    }
+
+    private function validateInventoryRow(string $key, array $row, array $context, string $worksheet, int $rowNumber): array
+    {
+        $issues = [];
+        $type = trim((string) ($row['Operation type *'] ?? ''));
+        $allowed = match ($key) {
+            '14_stock_count' => ['COUNT', 'ADJUSTMENT'],
+            '15_stock_issue_return' => ['ISSUE', 'RETURN'],
+            '16_stock_transfer' => ['TRANSFER'],
+            '17_expiry_disposal' => ['EXPIRY', 'DISPOSAL'],
+            default => [],
+        };
+        if ($type === '' || ! in_array($type, $allowed, true)) {
+            $issues[] = $this->issue($worksheet, $rowNumber, 'Operation type *', $type, 'The operation type is not allowed for this workbook.', implode(', ', $allowed));
+            return $issues;
+        }
+        if (trim((string) ($row['Operation number *'] ?? '')) === '') $issues[] = $this->issue($worksheet, $rowNumber, 'Operation number *', '', 'Operation number is required.', 'Use a unique number for the selected plant.');
+        if (trim((string) ($row['Reason code *'] ?? '')) === '') $issues[] = $this->issue($worksheet, $rowNumber, 'Reason code *', '', 'Reason code is required.', 'Use the same reason code accepted by Inventory Operations.');
+        $source = trim((string) ($row['Source position (SKU · Lot · Location) *'] ?? $row['Source position *'] ?? $row['Source position (when Issue)'] ?? ''));
+        $target = trim((string) ($row['Target position *'] ?? $row['Target position (Expiry only)'] ?? $row['Target position (when Return)'] ?? ''));
+        $sourceRequired = in_array($type, ['ISSUE', 'TRANSFER', 'COUNT', 'ADJUSTMENT', 'EXPIRY', 'DISPOSAL'], true);
+        $targetRequired = in_array($type, ['RETURN', 'TRANSFER', 'EXPIRY'], true);
+        if ($sourceRequired && $source === '') $issues[] = $this->issue($worksheet, $rowNumber, 'Source position', '', 'A source stock position is required for this operation type.', 'Use SKU · Lot · Location from the current plant.');
+        if ($targetRequired && $target === '') $issues[] = $this->issue($worksheet, $rowNumber, 'Target position', '', 'A target stock position is required for this operation type.', 'Use SKU · Lot · Location from the current plant.');
+        foreach ([['label' => 'Source position', 'value' => $source, 'required' => $sourceRequired], ['label' => 'Target position', 'value' => $target, 'required' => $targetRequired]] as $position) {
+            if ($position['required'] && $position['value'] !== '' && ! $this->resolveInventoryPosition((string) $position['value'], $context)) $issues[] = $this->issue($worksheet, $rowNumber, $position['label'], $position['value'], 'Stock position was not found in the active company and plant.', 'Use an exact SKU · Lot · Location combination from Inventory.');
+        }
+        if ($type === 'COUNT' && trim((string) ($row['Counted quantity (for Count)'] ?? '')) === '') $issues[] = $this->issue($worksheet, $rowNumber, 'Counted quantity (for Count)', '', 'Counted quantity is required for COUNT.', 'Enter zero or a non-negative quantity.');
+        if ($type !== 'COUNT' && trim((string) ($row['Quantity *'] ?? $row['Adjustment Quantity (for Adjustment)'] ?? '')) === '') $issues[] = $this->issue($worksheet, $rowNumber, 'Quantity *', '', 'Quantity is required for this operation type.', 'Enter a positive base quantity.');
+        if ($type === 'ADJUSTMENT' && ! in_array(trim((string) ($row['Direction (for Adjustment)'] ?? '')), ['INCREASE', 'DECREASE'], true)) $issues[] = $this->issue($worksheet, $rowNumber, 'Direction (for Adjustment)', $row['Direction (for Adjustment)'] ?? '', 'Adjustment direction must be INCREASE or DECREASE.', 'Use INCREASE or DECREASE.');
+        return $issues;
+    }
+
+    private function commercialData(string $key, array $group, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $values = $group['values'] ?? [];
+        $lineValues = $group['line_values'] ?? [$values];
+        $base = ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID')];
+        if ($key === '09_customer_credit') {
+            return $base + ['customer_party_id' => $this->resolvePartyCode((string) $values['Customer *'], $context, true), 'credit_limit' => (string) $values['Credit Limit *'], 'payment_terms_days' => (int) $values['Payment Terms Days *'], 'is_on_hold' => filter_var($values['Is On Hold *'] ?? false, FILTER_VALIDATE_BOOLEAN), 'hold_reason' => trim((string) ($values['Hold Reason'] ?? '')), 'record_version' => trim((string) ($values['Record version'] ?? '')) !== '' ? (int) $values['Record version'] : null];
+        }
+        $lines = [];
+        foreach ($lineValues as $line) {
+            $item = $this->resolveItemCode((string) ($line['Item *'] ?? ''), $context);
+            $uom = strtoupper(trim((string) ($line['Unit of measure *'] ?? '')));
+            abort_unless($item && $uom !== '', 422, 'Each commercial line must reference an existing item and UOM.');
+            $lines[] = $key === '07_price_list'
+                ? ['item_id' => $item, 'uom_code' => $uom, 'minimum_quantity' => (string) $line['Minimum Quantity *'], 'unit_price' => (string) $line['Unit Price *'], 'maximum_discount_percent' => (string) ($line['Maximum Discount Percent *'] ?? 0), 'tax_rate' => (string) ($line['Tax Rate *'] ?? 0)]
+                : ['item_id' => $item, 'uom_code' => $uom, 'committed_quantity' => (string) $line['Committed Quantity *'], 'unit_price' => (string) $line['Unit Price *'], 'tax_rate' => (string) ($line['Tax Rate *'] ?? 0)];
+        }
+        if ($key === '07_price_list') return $base + ['list_number' => trim((string) $values['List Number *']), 'name' => trim((string) $values['Name *']), 'effective_from' => trim((string) $values['Effective From *']), 'effective_to' => trim((string) ($values['Effective To'] ?? '')) ?: null, 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'lines' => $lines];
+        $priceListNumber = trim((string) ($values['Sales price list'] ?? ''));
+        $priceListId = $this->resolvePriceList($priceListNumber, $context);
+        if ($priceListNumber !== '' && ! $priceListId) abort(422, 'Referenced sales price list was not found in the active company and plant.');
+        return $base + ['contract_number' => trim((string) $values['Contract Number *']), 'customer_party_id' => $this->resolvePartyCode((string) $values['Customer *'], $context, true), 'sales_price_list_id' => $priceListId, 'effective_from' => trim((string) $values['Effective From *']), 'effective_to' => trim((string) $values['Effective To *'] ?? ''), 'committed_value' => (string) $values['Committed Value *'], 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'lines' => $lines];
+    }
+
+    private function resolvePartyCode(string $code, array $context, bool $customer = false): ?string
+    {
+        $query = DB::table('parties')->where('company_id', $context['company_id'])->where('code', strtoupper(trim($code)));
+        if ($customer) $query->whereExists(fn ($q) => $q->select(DB::raw(1))->from('party_roles')->whereColumn('party_roles.party_id', 'parties.id')->where('party_roles.role_code', 'CUSTOMER'));
+        return $query->value('id');
+    }
+
+    private function resolveItemCode(string $code, array $context): ?string
+    {
+        return DB::table('items')->where('company_id', $context['company_id'])->where('code', strtoupper(trim($code)))->value('id');
+    }
+
+    private function resolvePriceList(string $number, array $context): ?string
+    {
+        if (trim($number) === '') return null;
+        return DB::table('sales_price_lists')->where('company_id', $context['company_id'])->where('plant_id', $context['plant_id'])->where('list_number', trim($number))->value('id');
+    }
+
+    private function issue(string $worksheet, int $row, string $column, mixed $value, string $error, string $suggestion): array
+    {
+        return ['worksheet' => $worksheet, 'row' => $row, 'column' => $column, 'existing_value' => $value, 'error' => $error, 'suggestion' => $suggestion];
     }
 
     private function leadData(array $row, array $context, int $index, string $actorId, string $batchId): array
