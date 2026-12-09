@@ -58,7 +58,8 @@ final class ExcelCentreController
     public function templates(): array
     {
         $this->enabled();
-        return ['data' => array_values(ExcelTemplateRegistry::all())];
+        $permissions = $this->sessions->permissions(request()->user(), request());
+        return ['data' => array_values(array_filter(ExcelTemplateRegistry::all(), fn (array $template): bool => $this->hasTemplatePermissions($template, $permissions, 'ACTION:EXCEL-CENTRE:DOWNLOAD-TEMPLATE')))];
     }
 
     public function downloadTemplate(string $key): BinaryFileResponse
@@ -66,13 +67,14 @@ final class ExcelCentreController
         $this->enabled();
         $template = ExcelTemplateRegistry::find($key);
         abort_unless($template !== null, SymfonyResponse::HTTP_NOT_FOUND);
+        $this->authorizeTemplate($template, 'ACTION:EXCEL-CENTRE:DOWNLOAD-TEMPLATE');
 
         $spreadsheet = new Spreadsheet();
         if ($template['key'] === 'all_erp_data_formats') {
             $permissions = $this->sessions->permissions(request()->user(), request());
             $spreadsheet->removeSheetByIndex(0);
             foreach (ExcelTemplateRegistry::all() as $candidate) {
-                if ($candidate['key'] === 'all_erp_data_formats' || ! $this->hasTemplatePermissions($candidate, $permissions)) continue;
+                if ($candidate['key'] === 'all_erp_data_formats' || ! $this->hasTemplatePermissions($candidate, $permissions, 'ACTION:EXCEL-CENTRE:DOWNLOAD-TEMPLATE')) continue;
                 $sheet = $spreadsheet->createSheet();
                 $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $candidate['name']), 0, 31));
                 foreach ($candidate['headers'] as $column => $header) {
@@ -106,9 +108,17 @@ final class ExcelCentreController
         ])->deleteFileAfterSend(true);
     }
 
-    private function hasTemplatePermissions(array $template, array $permissions): bool
+    private function hasTemplatePermissions(array $template, array $permissions, string $action): bool
     {
-        return collect($template['required_permissions'])->every(fn (string $permission): bool => in_array($permission, $permissions, true));
+        return in_array('SCREEN:EXCEL-CENTRE:VIEW', $permissions, true)
+            && in_array($action, $permissions, true)
+            && ($template['screen'] === 'EXCEL-CENTRE' || in_array('SCREEN:'.$template['screen'].':VIEW', $permissions, true));
+    }
+
+    private function authorizeTemplate(array $template, string $action): void
+    {
+        $permissions = $this->sessions->permissions(request()->user(), request());
+        abort_unless($this->hasTemplatePermissions($template, $permissions, $action), SymfonyResponse::HTTP_FORBIDDEN, 'You are not authorised for this Excel format in the active ERP context.');
     }
 
     public function preview(Request $request): array
@@ -117,6 +127,7 @@ final class ExcelCentreController
         $request->validate(['template_key' => ['required','string'], 'file' => ['required','file','mimes:xls,xlsx','max:'.config('excel_centre.max_upload_kilobytes', 10240)]]);
         $template = ExcelTemplateRegistry::find((string) $request->string('template_key'));
         abort_unless($template !== null, SymfonyResponse::HTTP_UNPROCESSABLE_ENTITY, 'Unknown Excel format.');
+        $this->authorizeTemplate($template, 'ACTION:EXCEL-CENTRE:UPLOAD');
 
         /** @var UploadedFile $file */
         $file = $request->file('file');
@@ -196,6 +207,9 @@ final class ExcelCentreController
             $batch = DB::table('excel_centre_import_batches')->where('id', $id)->where('user_id', request()->user()->id)->lockForUpdate()->first();
             abort_unless($batch !== null, 404, 'Excel import batch not found.');
             abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
+            $batchTemplate = ExcelTemplateRegistry::find((string) $batch->template_key);
+            abort_unless($batchTemplate !== null, 422, 'The import format is no longer registered.');
+            $this->authorizeTemplate($batchTemplate, 'ACTION:EXCEL-CENTRE:COMMIT');
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
             abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '11_purchase_orders', '12_gate_entry', '13_grn', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '18_demand_plan', '19_production_orders', '20_packing', '21_production_cost', '22_sales_leads', '23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
@@ -318,6 +332,7 @@ final class ExcelCentreController
         $context = request()->attributes->get('erp.context', []);
         $template = ExcelTemplateRegistry::find($key);
         abort_unless($template !== null && $template['export_status'] === 'AVAILABLE', 422, 'This Excel format has no verified export adapter.');
+        $this->authorizeTemplate($template, 'ACTION:EXCEL-CENTRE:EXPORT');
         $rows = $this->exportRows($key, $context);
         $spreadsheet = new Spreadsheet(); $sheet = $spreadsheet->getActiveSheet(); $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $template['name']), 0, 31));
         foreach ($template['headers'] as $i => $header) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).'1', $header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
@@ -368,6 +383,9 @@ final class ExcelCentreController
         $context = request()->attributes->get('erp.context', []);
         $batch = DB::table('excel_centre_import_batches')->where('id', $id)->where('user_id', request()->user()->id)->where('company_id', $context['company_id'] ?? '')->where('plant_id', $context['plant_id'] ?? null)->first();
         abort_unless($batch !== null, 404, 'Excel import batch not found.');
+        $template = ExcelTemplateRegistry::find((string) $batch->template_key);
+        abort_unless($template !== null, 422, 'The import format is no longer registered.');
+        $this->authorizeTemplate($template, 'ACTION:EXCEL-CENTRE:VIEW-HISTORY');
         return $batch;
     }
 
