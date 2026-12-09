@@ -9,7 +9,7 @@
     "ext-pdo": "*",
     "ext-pdo_pgsql": "*",
     "ext-redis": "*",
-    "laravel/framework": "^13.0",
+    "laravel/framework": "^13.44.1",
     "league/flysystem-aws-s3-v3": "^3.0",
     "phpoffice/phpspreadsheet": "^5.12",
     "resend/resend-php": "^1.0"
