@@ -140,6 +140,45 @@ final class ExcelCentreController
         $issues = [];
         $rows = [];
         $totalRows = 0;
+        if ($template['key'] === 'all_erp_data_formats') {
+            $permissions = $this->sessions->permissions(request()->user(), request());
+            foreach ($workbook->getWorksheetIterator() as $worksheet) {
+                $headers = array_map(static fn ($value): string => trim((string) $value), $worksheet->rangeToArray('A1:'.$worksheet->getHighestColumn().'1', null, true, false)[0] ?? []);
+                $candidate = collect(ExcelTemplateRegistry::all())->first(static fn (array $item): bool => $item['key'] !== 'all_erp_data_formats' && array_map('trim', $item['headers']) === $headers);
+                if (! $candidate) {
+                    $issues[] = ['worksheet' => $worksheet->getTitle(), 'row' => 1, 'column' => null, 'existing_value' => implode(' | ', $headers), 'error' => 'Worksheet headers do not match a registered Excel Centre format.', 'suggestion' => 'Use a supplied worksheet template.'];
+                    continue;
+                }
+                if (! $this->hasTemplatePermissions($candidate, $permissions, 'ACTION:EXCEL-CENTRE:UPLOAD')) {
+                    $issues[] = ['worksheet' => $worksheet->getTitle(), 'row' => 1, 'column' => null, 'existing_value' => $candidate['filename'], 'error' => 'This worksheet is not authorised for the active user and context.', 'suggestion' => 'Remove the worksheet or request the underlying module permission.'];
+                    continue;
+                }
+                if ($candidate['import_status'] !== 'AVAILABLE') {
+                    $issues[] = ['worksheet' => $worksheet->getTitle(), 'row' => 1, 'column' => null, 'existing_value' => $candidate['import_status'], 'error' => 'This worksheet has no enabled import execution adapter.', 'suggestion' => 'Use an operational format or remove the worksheet.'];
+                    continue;
+                }
+                $expected = array_map('trim', $candidate['headers']);
+                foreach (array_slice($worksheet->toArray('', false, true, false), 1) as $offset => $values) {
+                    if (collect($values)->every(fn (mixed $value): bool => trim((string) $value) === '')) continue;
+                    $rowNumber = $offset + 2;
+                    $row = array_combine($expected, array_map(static fn (mixed $value): string => trim((string) $value), array_slice(array_pad($values, count($expected), ''), 0, count($expected))));
+                    $rows[] = ['template_key' => $candidate['key'], 'worksheet' => $worksheet->getTitle(), 'row_number' => $rowNumber, 'values' => $row];
+                    $issues = array_merge($issues, $this->validateTemplateRow($candidate['key'], $row, $context, $worksheet->getTitle(), $rowNumber));
+                }
+            }
+            $totalRows = count($rows);
+            if ($totalRows > (int) config('excel_centre.max_rows', 10000)) $issues[] = ['worksheet' => null, 'row' => null, 'column' => null, 'existing_value' => $totalRows, 'error' => 'Workbook row limit exceeded.', 'suggestion' => 'Split the workbook into smaller imports.'];
+            $workbook->disconnectWorksheets();
+            $id = (string) Str::uuid();
+            DB::table('excel_centre_import_batches')->insert([
+                'id' => $id, 'user_id' => (string) $request->user()->id, 'company_id' => (string) ($context['company_id'] ?? ''), 'plant_id' => $context['plant_id'] ?? null,
+                'template_key' => $template['key'], 'file_name' => $file->getClientOriginalName(), 'status' => $issues === [] ? 'VALID' : 'INVALID',
+                'row_count' => count($rows), 'error_count' => count($issues), 'rows_json' => json_encode($rows, JSON_THROW_ON_ERROR), 'errors_json' => json_encode($issues, JSON_THROW_ON_ERROR),
+                'created_entities_json' => null, 'record_version' => 1, 'created_at' => now(), 'updated_at' => now(),
+            ]);
+            $invalidRows = $issues === [] ? 0 : count(array_unique(array_map(static fn (array $issue): string => (string) ($issue['worksheet'] ?? '').':'.(string) ($issue['row'] ?? ''), $issues)));
+            return ['data' => ['id' => $id, 'template_key' => $template['key'], 'filename' => $file->getClientOriginalName(), 'total_rows' => count($rows), 'valid_rows' => $issues === [] ? count($rows) : 0, 'invalid_rows' => $invalidRows, 'blocking_errors' => count($issues), 'issues' => $issues, 'commit_allowed' => $issues === []]];
+        }
         foreach ($workbook->getWorksheetIterator() as $worksheet) {
             $headers = array_map(static fn ($value): string => trim((string) $value), $worksheet->rangeToArray('A1:'.$worksheet->getHighestColumn().'1', null, true, false)[0] ?? []);
             $expected = array_map('trim', $template['headers']);
@@ -153,15 +192,7 @@ final class ExcelCentreController
                 $row = array_combine($expected, array_map(static fn (mixed $value): string => trim((string) $value), array_slice(array_pad($values, count($expected), ''), 0, count($expected))));
                 $rowNumber = $offset + 2;
                 $rows[] = ['worksheet' => $worksheet->getTitle(), 'row_number' => $rowNumber, 'values' => $row];
-            if ($template['key'] === '01_customers_suppliers') $issues = array_merge($issues, $this->validatePartyRow($row, $worksheet->getTitle(), $rowNumber));
-            if (in_array($template['key'], ['02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps'], true)) $issues = array_merge($issues, $this->validateProductRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
-            if ($template['key'] === '10_purchase_requisition') $issues = array_merge($issues, $this->validateRequisitionRow($row, $worksheet->getTitle(), $rowNumber));
-            if (in_array($template['key'], ['28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true)) $issues = array_merge($issues, $this->validateFinanceRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
-            if ($template['key'] === '22_sales_leads') $issues = array_merge($issues, $this->validateLeadRow($row, $worksheet->getTitle(), $rowNumber));
-            if (in_array($template['key'], ['23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments'], true)) $issues = array_merge($issues, $this->validateSalesTransactionRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
-            if (in_array($template['key'], ['18_demand_plan', '19_production_orders', '20_packing', '21_production_cost'], true)) $issues = array_merge($issues, $this->validateManufacturingRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
-            if (in_array($template['key'], ['11_purchase_orders', '12_gate_entry', '13_grn'], true)) $issues = array_merge($issues, $this->validateProcurementRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
-            if (in_array($template['key'], ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $issues = array_merge($issues, $this->validateInventoryRow($template['key'], $row, $context, $worksheet->getTitle(), $rowNumber));
+            $issues = array_merge($issues, $this->validateTemplateRow($template['key'], $row, $context, $worksheet->getTitle(), $rowNumber));
             }
             $totalRows = count($rows);
             if ($totalRows > (int) config('excel_centre.max_rows', 10000)) {
@@ -212,9 +243,12 @@ final class ExcelCentreController
             $this->authorizeTemplate($batchTemplate, 'ACTION:EXCEL-CENTRE:COMMIT');
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
-            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '11_purchase_orders', '12_gate_entry', '13_grn', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '18_demand_plan', '19_production_orders', '20_packing', '21_production_cost', '22_sales_leads', '23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            abort_unless($batch->template_key === 'all_erp_data_formats' || in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '11_purchase_orders', '12_gate_entry', '13_grn', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '18_demand_plan', '19_production_orders', '20_packing', '21_production_cost', '22_sales_leads', '23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
             $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
-            if ($batch->template_key === '10_purchase_requisition') $rows = $this->groupRows($rows, 'Requisition number *');
+            $batchTemplateKey = (string) $batch->template_key;
+            if ($batchTemplateKey === 'all_erp_data_formats') {
+                $rows = $this->groupConsolidatedRows($rows);
+            } elseif ($batchTemplateKey === '10_purchase_requisition') $rows = $this->groupRows($rows, 'Requisition number *');
             if ($batch->template_key === '07_price_list') $rows = $this->groupRows($rows, 'List Number *');
             if ($batch->template_key === '08_sales_contracts') $rows = $this->groupRows($rows, 'Contract Number *');
             if ($batch->template_key === '30_journal_entries') $rows = $this->groupRows($rows, 'Journal Number *');
@@ -234,6 +268,12 @@ final class ExcelCentreController
             if (in_array($batch->template_key, ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $rows = $this->groupRows($rows, 'Operation number *');
             $created = [];
             foreach ($rows as $index => $staged) {
+                if ($batchTemplateKey === 'all_erp_data_formats') {
+                    $batch->template_key = (string) ($staged['template_key'] ?? '');
+                    $sheetTemplate = ExcelTemplateRegistry::find($batch->template_key);
+                    abort_unless($sheetTemplate !== null && $sheetTemplate['import_status'] === 'AVAILABLE', 422, 'A consolidated worksheet has no verified execution adapter.');
+                    $this->authorizeTemplate($sheetTemplate, 'ACTION:EXCEL-CENTRE:COMMIT');
+                }
                 if ($batch->template_key === '01_customers_suppliers') {
                     $data = $this->partyData($staged['values'], $context, $index, (string) request()->user()->id);
                     $result = $this->partyService->create($data);
@@ -407,6 +447,21 @@ final class ExcelCentreController
         abort_unless($template !== null, 422, 'The import format is no longer registered.');
         $this->authorizeTemplate($template, 'ACTION:EXCEL-CENTRE:VIEW-HISTORY');
         return $batch;
+    }
+
+    private function validateTemplateRow(string $key, array $row, array $context, string $worksheet, int $rowNumber): array
+    {
+        $issues = [];
+        if ($key === '01_customers_suppliers') $issues = array_merge($issues, $this->validatePartyRow($row, $worksheet, $rowNumber));
+        if (in_array($key, ['02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps'], true)) $issues = array_merge($issues, $this->validateProductRow($key, $row, $worksheet, $rowNumber));
+        if ($key === '10_purchase_requisition') $issues = array_merge($issues, $this->validateRequisitionRow($row, $worksheet, $rowNumber));
+        if (in_array($key, ['28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true)) $issues = array_merge($issues, $this->validateFinanceRow($key, $row, $worksheet, $rowNumber));
+        if ($key === '22_sales_leads') $issues = array_merge($issues, $this->validateLeadRow($row, $worksheet, $rowNumber));
+        if (in_array($key, ['23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments'], true)) $issues = array_merge($issues, $this->validateSalesTransactionRow($key, $row, $worksheet, $rowNumber));
+        if (in_array($key, ['18_demand_plan', '19_production_orders', '20_packing', '21_production_cost'], true)) $issues = array_merge($issues, $this->validateManufacturingRow($key, $row, $worksheet, $rowNumber));
+        if (in_array($key, ['11_purchase_orders', '12_gate_entry', '13_grn'], true)) $issues = array_merge($issues, $this->validateProcurementRow($key, $row, $worksheet, $rowNumber));
+        if (in_array($key, ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $issues = array_merge($issues, $this->validateInventoryRow($key, $row, $context, $worksheet, $rowNumber));
+        return $issues;
     }
 
     private function validatePartyRow(array $row, string $worksheet, int $rowNumber): array
@@ -853,6 +908,22 @@ final class ExcelCentreController
         })->where('status', 'ACTIVE')->value('id');
         abort_unless($id, 422, 'Employee or claimant must reference an active user ID or email.');
         return (string) $id;
+    }
+
+    private function groupConsolidatedRows(array $rows): array
+    {
+        $order = ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '11_purchase_orders', '12_gate_entry', '13_grn', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '18_demand_plan', '19_production_orders', '20_packing', '21_production_cost', '22_sales_leads', '23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments', '26_supplier_invoices', '27_payment_proposals', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import'];
+        $groupKeys = ['07_price_list' => 'List Number *', '08_sales_contracts' => 'Contract Number *', '10_purchase_requisition' => 'Requisition number *', '11_purchase_orders' => 'Purchase-order number *', '13_grn' => 'GRN number *', '14_stock_count' => 'Operation number *', '15_stock_issue_return' => 'Operation number *', '16_stock_transfer' => 'Operation number *', '17_expiry_disposal' => 'Operation number *', '18_demand_plan' => 'Plan number *', '21_production_cost' => 'Cost number *', '23_sales_orders' => 'Order Number *', '23b_dispatch_delivery_pod' => 'Shipment Number *', '24_returns_claims' => 'Claim Number *', '25_customer_payments' => 'Receipt Number *', '26_supplier_invoices' => 'AP number *', '27_payment_proposals' => 'Proposal number *', '29_expenses' => 'Expense Number *', '30_journal_entries' => 'Journal Number *', '35_opening_balances' => 'Batch Number *', '36_historical_import' => 'Batch Number *'];
+        $byKey = [];
+        foreach ($rows as $row) $byKey[(string) ($row['template_key'] ?? '')][] = $row;
+        $result = [];
+        foreach ($order as $key) {
+            if (empty($byKey[$key])) continue;
+            $sheetRows = $byKey[$key];
+            $groups = isset($groupKeys[$key]) ? $this->groupRows($sheetRows, $groupKeys[$key]) : $sheetRows;
+            foreach ($groups as $group) $result[] = $group + ['template_key' => $key];
+        }
+        return $result;
     }
 
     private function groupRows(array $rows, string $key): array
