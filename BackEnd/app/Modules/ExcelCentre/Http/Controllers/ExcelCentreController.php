@@ -105,11 +105,11 @@ final class ExcelCentreController
             if ($template['key'] === '01_customers_suppliers') $issues = array_merge($issues, $this->validatePartyRow($row, $worksheet->getTitle(), $rowNumber));
             if (in_array($template['key'], ['02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps'], true)) $issues = array_merge($issues, $this->validateProductRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
             if ($template['key'] === '10_purchase_requisition') $issues = array_merge($issues, $this->validateRequisitionRow($row, $worksheet->getTitle(), $rowNumber));
-            if (in_array($template['key'], ['28_bank_accounts', '29_expenses', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true)) $issues = array_merge($issues, $this->validateFinanceRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
+            if (in_array($template['key'], ['28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true)) $issues = array_merge($issues, $this->validateFinanceRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
             if ($template['key'] === '22_sales_leads') $issues = array_merge($issues, $this->validateLeadRow($row, $worksheet->getTitle(), $rowNumber));
             if (in_array($template['key'], ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $issues = array_merge($issues, $this->validateInventoryRow($template['key'], $row, $context, $worksheet->getTitle(), $rowNumber));
             }
-            $totalRows += count($rows);
+            $totalRows = count($rows);
             if ($totalRows > (int) config('excel_centre.max_rows', 10000)) {
                 $issues[] = ['worksheet' => $worksheet->getTitle(), 'row' => null, 'column' => null, 'existing_value' => $totalRows, 'error' => 'Workbook row limit exceeded.', 'suggestion' => 'Split the workbook into smaller imports.'];
                 break;
@@ -155,11 +155,12 @@ final class ExcelCentreController
             abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
-            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '22_sales_leads', '28_bank_accounts', '29_expenses', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '07_price_list', '08_sales_contracts', '09_customer_credit', '10_purchase_requisition', '14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal', '22_sales_leads', '28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
             $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
             if ($batch->template_key === '10_purchase_requisition') $rows = $this->groupRows($rows, 'Requisition number *');
             if ($batch->template_key === '07_price_list') $rows = $this->groupRows($rows, 'List Number *');
             if ($batch->template_key === '08_sales_contracts') $rows = $this->groupRows($rows, 'Contract Number *');
+            if ($batch->template_key === '30_journal_entries') $rows = $this->groupRows($rows, 'Journal Number *');
             if ($batch->template_key === '29_expenses') $rows = $this->groupRows($rows, 'Expense Number *');
             if (in_array($batch->template_key, ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $rows = $this->groupRows($rows, 'Operation number *');
             $created = [];
@@ -181,6 +182,10 @@ final class ExcelCentreController
                             default => $this->orderToCashService->upsertCreditProfile($data),
                         };
                         $created[] = ['type' => $result['type'] ?? $batch->template_key, 'id' => $result['id'] ?? null, 'code' => $data['list_number'] ?? $data['contract_number'] ?? $data['customer_party_id']];
+                    } elseif ($batch->template_key === '30_journal_entries') {
+                        $data = $this->journalData($staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = $this->financeOperationsService->createJournal($data);
+                        $created[] = ['type' => 'journal', 'id' => $result['id'] ?? null, 'code' => $data['journal_number']];
                     } elseif ($batch->template_key === '22_sales_leads') {
                         $data = $this->leadData($staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $this->orderToCashService->createLead($data);
@@ -340,6 +345,7 @@ final class ExcelCentreController
         $required = match ($key) {
             '28_bank_accounts' => ['Account Code *', 'Bank Name *', 'Account Name *', 'Masked Account Number *', 'IFSC code *'],
             '29_expenses' => ['Expense Number *', 'Employee or claimant *', 'Expense Date *', 'Category *', 'Description *', 'Line Expense account *', 'Line Description *', 'Net Amount *', 'Tax Rate *'],
+            '30_journal_entries' => ['Journal Number *', 'Accounting period *', 'Posting Date *', 'Description *', 'Ledger account *', 'Line Description *', 'Debit Amount *', 'Credit Amount *'],
             '31_overhead_costs' => ['Pool Code *', 'Name *', 'Expense account *', 'Allocation Basis *', 'Rate *'],
             '32_fixed_assets' => ['Asset Number *', 'Name *', 'Category *', 'Acquisition Date *', 'Acquisition Cost *', 'Residual Value *', 'Useful Life Months *', 'Asset account *', 'Accumulated depreciation account *', 'Depreciation expense account *'],
             '33_employees' => ['Employee number *', 'Name *', 'Department *', 'Monthly gross pay *', 'Monthly deductions *', 'Expense account *', 'Payroll payable account *'],
@@ -462,6 +468,22 @@ final class ExcelCentreController
         $priceListId = $this->resolvePriceList($priceListNumber, $context);
         if ($priceListNumber !== '' && ! $priceListId) abort(422, 'Referenced sales price list was not found in the active company and plant.');
         return $base + ['contract_number' => trim((string) $values['Contract Number *']), 'customer_party_id' => $this->resolvePartyCode((string) $values['Customer *'], $context, true), 'sales_price_list_id' => $priceListId, 'effective_from' => trim((string) $values['Effective From *']), 'effective_to' => trim((string) $values['Effective To *'] ?? ''), 'committed_value' => (string) $values['Committed Value *'], 'notes' => trim((string) ($values['Notes'] ?? '')) ?: null, 'lines' => $lines];
+    }
+
+    private function journalData(array $group, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $values = $group['values'] ?? [];
+        $lines = collect($group['line_values'] ?? [$values])->map(function (array $line) use ($context): array {
+            $account = DB::table('chart_accounts')->where('company_id', $context['company_id'])->where('account_code', strtoupper(trim((string) $line['Ledger account *'])))->where('status', 'ACTIVE')->value('id');
+            abort_unless($account, 422, 'Every journal line must reference an active ledger account.');
+            $partyCode = trim((string) ($line['Party'] ?? ''));
+            $party = $partyCode === '' ? null : DB::table('parties')->where('company_id', $context['company_id'])->where('code', strtoupper($partyCode))->value('id');
+            abort_if($partyCode !== '' && ! $party, 422, 'Journal party reference was not found in the selected company.');
+            return ['account_id' => $account, 'party_id' => $party, 'description' => trim((string) $line['Line Description *']), 'debit_amount' => (string) $line['Debit Amount *'], 'credit_amount' => (string) $line['Credit Amount *']];
+        })->all();
+        $period = DB::table('fiscal_periods')->where('company_id', $context['company_id'])->where('period_code', trim((string) $values['Accounting period *']))->value('id');
+        abort_unless($period, 422, 'Accounting period was not found in the selected company.');
+        return ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID'), 'journal_number' => trim((string) $values['Journal Number *']), 'fiscal_period_id' => $period, 'posting_date' => trim((string) $values['Posting Date *']), 'description' => trim((string) $values['Description *']), 'source_reference' => trim((string) ($values['Source Reference'] ?? '')) ?: null, 'lines' => $lines];
     }
 
     private function resolvePartyCode(string $code, array $context, bool $customer = false): ?string
