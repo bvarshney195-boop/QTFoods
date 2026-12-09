@@ -1,5 +1,6 @@
 import ACC_LOGIN from '../pages/ACC_LOGIN';
 import ACC_CTX from '../pages/ACC_CTX';
+import EXCEL_CENTRE from '../pages/EXCEL_CENTRE';
 import WRK_HOME from '../pages/WRK_HOME';
 import ADM_ORG from '../pages/ADM_ORG';
 import ADM_LOC from '../pages/ADM_LOC';
@@ -73,6 +74,7 @@ import FIN_SUP from '../pages/FIN_SUP';
 export const pageMap = {
   'ACC-LOGIN': ACC_LOGIN,
   'ACC-CTX': ACC_CTX,
+  'EXCEL-CENTRE': EXCEL_CENTRE,
   'WRK-HOME': WRK_HOME,
   'ADM-ORG': ADM_ORG,
   'ADM-LOC': ADM_LOC,

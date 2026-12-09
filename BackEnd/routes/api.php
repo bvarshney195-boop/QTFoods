@@ -39,6 +39,7 @@ use App\Modules\Scale\Http\Controllers\MultiPlantController;
 use App\Modules\Scale\Http\Controllers\OptimisationController;
 use App\Modules\Work\Http\Controllers\WorkQueueController;
 use App\Modules\Experience\Http\Controllers\ExperienceController;
+use App\Modules\ExcelCentre\Http\Controllers\ExcelCentreController;
 use Illuminate\Support\Facades\Route;
 use App\Shared\Visibility\TransactionVisibilityController;
 
@@ -88,6 +89,25 @@ Route::middleware('web')->prefix('v1')->group(function () {
         Route::post('/contexts/select', [ContextController::class, 'select'])->middleware('erp.password');
 
         Route::middleware(['erp.password', 'erp.context'])->group(function () {
+            Route::middleware('erp.screen:EXCEL-CENTRE')->group(function () {
+                Route::get('/excel-centre/templates', [ExcelCentreController::class, 'templates']);
+                Route::get('/excel-centre/templates/{key}/download', [ExcelCentreController::class, 'downloadTemplate'])
+                    ->where('key', '[a-zA-Z0-9_-]+')->middleware('erp.permission:ACTION:EXCEL-CENTRE:DOWNLOAD-TEMPLATE');
+                Route::post('/excel-centre/imports/preview', [ExcelCentreController::class, 'preview'])
+                    ->middleware('erp.permission:ACTION:EXCEL-CENTRE:UPLOAD');
+                Route::get('/excel-centre/imports', [ExcelCentreController::class, 'history'])
+                    ->middleware('erp.permission:ACTION:EXCEL-CENTRE:VIEW-HISTORY');
+                Route::get('/excel-centre/imports/{id}', [ExcelCentreController::class, 'show'])
+                    ->whereUuid('id')->middleware('erp.permission:ACTION:EXCEL-CENTRE:VIEW-HISTORY');
+                Route::post('/excel-centre/imports/{id}/commit', [ExcelCentreController::class, 'commit'])
+                    ->whereUuid('id')->middleware('erp.permission:ACTION:EXCEL-CENTRE:COMMIT');
+                Route::get('/excel-centre/imports/{id}/errors', [ExcelCentreController::class, 'errors'])
+                    ->whereUuid('id')->middleware('erp.permission:ACTION:EXCEL-CENTRE:VIEW-HISTORY');
+                Route::post('/excel-centre/imports/{id}/rollback', [ExcelCentreController::class, 'rollback'])
+                    ->whereUuid('id')->middleware('erp.permission:ACTION:EXCEL-CENTRE:ROLLBACK');
+                Route::get('/excel-centre/exports/{key}', [ExcelCentreController::class, 'export'])
+                    ->where('key', '[a-zA-Z0-9_-]+')->middleware('erp.permission:ACTION:EXCEL-CENTRE:EXPORT');
+            });
             Route::patch('/transaction-visibility/{transactionType}/{transactionId}', [TransactionVisibilityController::class, 'update'])
                 ->where('transactionType', '[A-Za-z_-]+')->whereUuid('transactionId')
                 ->middleware('erp.screen:WRK-HOME');

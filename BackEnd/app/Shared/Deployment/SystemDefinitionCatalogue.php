@@ -134,6 +134,13 @@ final class SystemDefinitionCatalogue
                 ];
             }
         }
+        foreach ([
+            'SCREEN:EXCEL-CENTRE:VIEW', 'ACTION:EXCEL-CENTRE:DOWNLOAD-TEMPLATE', 'ACTION:EXCEL-CENTRE:UPLOAD',
+            'ACTION:EXCEL-CENTRE:VALIDATE', 'ACTION:EXCEL-CENTRE:COMMIT', 'ACTION:EXCEL-CENTRE:EXPORT',
+            'ACTION:EXCEL-CENTRE:VIEW-HISTORY', 'ACTION:EXCEL-CENTRE:ROLLBACK',
+        ] as $code) {
+            $definitions[$code] ??= ['name' => str_starts_with($code, 'SCREEN:') ? 'View Excel Centre' : str_replace(['ACTION:EXCEL-CENTRE:', '-'], ['', ' '], $code), 'description' => 'Explicitly assignable Excel Centre permission.'];
+        }
         ksort($definitions);
 
         return $definitions;
