@@ -902,26 +902,31 @@ final class OrderToCashService
     public function importCustomerInvoice(array $data): array
     {
         return DB::transaction(function () use ($data): array {
-            $this->visibility->assertOperationallyVisible($data['permissions'] ?? [TransactionVisibilityPolicy::SHOW_PERMISSION], 'SHIPMENT', $data['shipment_id'], $data);
             $namespace = 'sales.receivable.import';
             if ($replay = $this->begin($namespace, $data)) return $replay;
             $this->uniqueNumber('sales_invoice_financials', 'invoice_number', $data['invoice_number'], $data);
-            $shipment = $this->find('shipments', $data['shipment_id'], $data, 'Shipment', true);
-            $this->assertStatus($shipment, ['DISPATCHED', 'DELIVERED', 'COMPLETED'], 'Customer invoices can only be imported for a completed dispatch.');
+            $shipment = null;
+            if (! empty($data['shipment_id'])) {
+                $this->visibility->assertOperationallyVisible($data['permissions'] ?? [TransactionVisibilityPolicy::SHOW_PERMISSION], 'SHIPMENT', $data['shipment_id'], $data);
+                $shipment = $this->find('shipments', $data['shipment_id'], $data, 'Shipment', true);
+                $this->assertStatus($shipment, ['DISPATCHED', 'DELIVERED', 'COMPLETED'], 'Customer invoices can only be imported for a completed dispatch.');
+            }
             if (DB::table('sales_invoice_financials')->where('invoice_number', $data['invoice_number'])->where('company_id', $data['company_id'])->exists()) throw ValidationException::withMessages(['invoice_number' => ['That customer invoice number already exists.']]);
-            if (DB::table('sales_invoice_financials')->where('shipment_id', $shipment->id)->exists()) throw ValidationException::withMessages(['shipment_number' => ['This shipment already has a customer invoice.']]);
-            $line = DB::table('shipment_lines')->where('shipment_id', $shipment->id)->where('item_id', $data['item_id'])->where('uom_code', $data['uom_code'])->first();
-            if (! $line) throw ValidationException::withMessages(['item' => ['The invoice item and unit do not match a dispatched shipment line.']]);
-            if (bccomp((string) $line->shipped_quantity, (string) $data['quantity'], 6) !== 0) throw ValidationException::withMessages(['quantity' => ['Invoice quantity must match the dispatched quantity.']]);
-            if (bccomp((string) $line->unit_price, (string) $data['unit_price'], 6) !== 0 || bccomp((string) $line->tax_rate, (string) $data['tax_rate'], 6) !== 0) throw ValidationException::withMessages(['amounts' => ['Invoice price and tax must match the dispatched shipment line.']]);
-            $order = DB::table('sales_orders')->where('id', $shipment->sales_order_id)->first();
+            if ($shipment && DB::table('sales_invoice_financials')->where('shipment_id', $shipment->id)->exists()) throw ValidationException::withMessages(['shipment_number' => ['This shipment already has a customer invoice.']]);
+            if ($shipment) {
+                $line = DB::table('shipment_lines')->where('shipment_id', $shipment->id)->where('item_id', $data['item_id'])->where('uom_code', $data['uom_code'])->first();
+                if (! $line) throw ValidationException::withMessages(['item' => ['The invoice item and unit do not match a dispatched shipment line.']]);
+                if (bccomp((string) $line->shipped_quantity, (string) $data['quantity'], 6) !== 0) throw ValidationException::withMessages(['quantity' => ['Invoice quantity must match the dispatched quantity.']]);
+                if (bccomp((string) $line->unit_price, (string) $data['unit_price'], 6) !== 0 || bccomp((string) $line->tax_rate, (string) $data['tax_rate'], 6) !== 0) throw ValidationException::withMessages(['amounts' => ['Invoice price and tax must match the dispatched shipment line.']]);
+            }
+            $order = $shipment ? DB::table('sales_orders')->where('id', $shipment->sales_order_id)->first() : null;
             $gross = (string) $data['invoice_total']; $net = bcmul((string) $data['quantity'], (string) $data['unit_price'], 4); $tax = bcsub($gross, $net, 4);
             if (bccomp($tax, '0', 4) < 0 || bccomp($tax, bcmul($net, bcdiv((string) $data['tax_rate'], '100', 8), 4), 4) !== 0) throw ValidationException::withMessages(['invoice_total' => ['Invoice total must equal quantity × unit price plus tax.']]);
             $invoiceId = (string) Str::uuid(); $now = CarbonImmutable::now();
             DB::table('invoices')->insert(['id' => $invoiceId, 'company_id' => $data['company_id'], 'plant_id' => $data['plant_id'], 'invoice_type' => 'RECEIVABLE', 'status' => 'POSTED', 'record_version' => 1, 'created_by' => $data['actor_id'], 'invoice_date' => $data['invoice_date'], 'due_date' => $data['due_date'], 'currency' => 'INR', 'subtotal' => $net, 'tax_amount' => $tax, 'total_amount' => $gross, 'paid_amount' => 0, 'created_at' => $now, 'updated_at' => $now]);
-            DB::table('sales_invoice_financials')->insert(['invoice_id' => $invoiceId, 'company_id' => $data['company_id'], 'plant_id' => $data['plant_id'], 'party_id' => $shipment->party_id, 'shipment_id' => $shipment->id, 'sales_order_id' => $order?->id, 'invoice_number' => $data['invoice_number'], 'currency' => 'INR', 'net_amount' => $net, 'tax_amount' => $tax, 'gross_amount' => $gross, 'outstanding_amount' => $gross, 'paid_amount' => 0, 'credited_amount' => 0, 'issued_at' => $data['invoice_date'], 'due_date' => $data['due_date'], 'record_version' => 1, 'created_at' => $now, 'updated_at' => $now]);
+            DB::table('sales_invoice_financials')->insert(['invoice_id' => $invoiceId, 'company_id' => $data['company_id'], 'plant_id' => $data['plant_id'], 'party_id' => $shipment?->party_id ?? $data['customer_party_id'], 'shipment_id' => $shipment?->id, 'sales_order_id' => $order?->id, 'invoice_number' => $data['invoice_number'], 'currency' => 'INR', 'net_amount' => $net, 'tax_amount' => $tax, 'gross_amount' => $gross, 'outstanding_amount' => $gross, 'paid_amount' => 0, 'credited_amount' => 0, 'issued_at' => $data['invoice_date'], 'due_date' => $data['due_date'], 'record_version' => 1, 'created_at' => $now, 'updated_at' => $now]);
             DB::table('receivable_transactions')->insert(['id' => (string) Str::uuid(), 'invoice_id' => $invoiceId, 'company_id' => $data['company_id'], 'plant_id' => $data['plant_id'], 'transaction_type' => 'INVOICE', 'reference_number' => $data['invoice_number'], 'amount' => $gross, 'balance_before' => 0, 'balance_after' => $gross, 'actor_id' => $data['actor_id'], 'posted_at' => $now, 'created_at' => $now]);
-            $result = $this->result('customer_invoice', $invoiceId, 'POSTED', 1) + ['shipment_id' => $shipment->id, 'invoice_number' => $data['invoice_number'], 'invoice_total' => $gross];
+            $result = $this->result('customer_invoice', $invoiceId, 'POSTED', 1) + ['shipment_id' => $shipment?->id, 'invoice_number' => $data['invoice_number'], 'invoice_total' => $gross, 'standalone' => $shipment === null];
             $this->record('IMPORT_CUSTOMER_INVOICE', 'sales.customer-invoice.imported', 'customer_invoice', $invoiceId, $data, 1, ['status' => 'POSTED'], $result); $this->complete($namespace, $data, $result);
             return $result;
         }, 3);
