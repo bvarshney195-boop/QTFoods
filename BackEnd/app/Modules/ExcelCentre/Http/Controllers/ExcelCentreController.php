@@ -100,7 +100,7 @@ final class ExcelCentreController
             if ($template['key'] === '01_customers_suppliers') $issues = array_merge($issues, $this->validatePartyRow($row, $worksheet->getTitle(), $rowNumber));
             if (in_array($template['key'], ['02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps'], true)) $issues = array_merge($issues, $this->validateProductRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
             if ($template['key'] === '10_purchase_requisition') $issues = array_merge($issues, $this->validateRequisitionRow($row, $worksheet->getTitle(), $rowNumber));
-            if ($template['key'] === '28_bank_accounts') $issues = array_merge($issues, $this->validateBankRow($row, $worksheet->getTitle(), $rowNumber));
+            if (in_array($template['key'], ['28_bank_accounts', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true)) $issues = array_merge($issues, $this->validateFinanceRow($template['key'], $row, $worksheet->getTitle(), $rowNumber));
             }
             $totalRows += count($rows);
             if ($totalRows > (int) config('excel_centre.max_rows', 10000)) {
@@ -149,7 +149,7 @@ final class ExcelCentreController
             abort_unless($batch->company_id === ($context['company_id'] ?? null) && $batch->plant_id === ($context['plant_id'] ?? null), 403);
             if ($batch->status === 'COMMITTED') return json_decode((string) $batch->created_entities_json, true, 512, JSON_THROW_ON_ERROR);
             abort_if($batch->status !== 'VALID', 422, 'Only a validated import batch can be committed.');
-            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '10_purchase_requisition', '28_bank_accounts'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
+            abort_unless(in_array($batch->template_key, ['01_customers_suppliers', '02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps', '10_purchase_requisition', '28_bank_accounts', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true), 422, 'This Excel format has no verified execution adapter. No ERP record was created.');
             $rows = json_decode($batch->rows_json, true, 512, JSON_THROW_ON_ERROR);
             if ($batch->template_key === '10_purchase_requisition') $rows = $this->groupRows($rows, 'Requisition number *');
             $created = [];
@@ -163,10 +163,10 @@ final class ExcelCentreController
                         $data = $this->requisitionData($staged, $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $this->purchaseRequisitionService->create($data);
                         $created[] = ['type' => 'purchase_requisition', 'id' => $result['id'] ?? null, 'code' => $data['requisition_number']];
-                    } elseif ($batch->template_key === '28_bank_accounts') {
-                        $data = $this->bankData($staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
-                        $result = $this->financeOperationsService->upsertBankAccount(null, $data);
-                        $created[] = ['type' => 'bank_account', 'id' => $result['id'] ?? null, 'code' => $data['account_code']];
+                    } elseif (in_array($batch->template_key, ['28_bank_accounts', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true)) {
+                        [$method, $data, $type, $code] = $this->financeData($batch->template_key, $staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
+                        $result = $method === 'upsertBankAccount' ? $this->financeOperationsService->{$method}(null, $data) : $this->financeOperationsService->{$method}($data);
+                        $created[] = ['type' => $type, 'id' => $result['id'] ?? null, 'code' => $code];
                     } else {
                         [$resource, $data] = $this->productData($batch->template_key, $staged['values'], $context, $index, (string) request()->user()->id, (string) $batch->id);
                         $result = $this->productMasterService->create($resource, $data);
@@ -276,9 +276,36 @@ final class ExcelCentreController
         return $issues;
     }
 
+    private function validateFinanceRow(string $key, array $row, string $worksheet, int $rowNumber): array
+    {
+        $required = match ($key) {
+            '28_bank_accounts' => ['Account Code *', 'Bank Name *', 'Account Name *', 'Masked Account Number *', 'IFSC code *'],
+            '31_overhead_costs' => ['Pool Code *', 'Name *', 'Expense account *', 'Allocation Basis *', 'Rate *'],
+            '32_fixed_assets' => ['Asset Number *', 'Name *', 'Category *', 'Acquisition Date *', 'Acquisition Cost *', 'Residual Value *', 'Useful Life Months *', 'Asset account *', 'Accumulated depreciation account *', 'Depreciation expense account *'],
+            '33_employees' => ['Employee number *', 'Name *', 'Department *', 'Monthly gross pay *', 'Monthly deductions *', 'Expense account *', 'Payroll payable account *'],
+            default => ['Run Number *', 'Period Start *', 'Period End *'],
+        };
+        $issues = [];
+        foreach ($required as $column) if (trim((string) ($row[$column] ?? '')) === '') $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null];
+        return $issues;
+    }
+
     private function bankData(array $row, array $context, int $index, string $actorId, string $batchId): array
     {
         return ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID'), 'account_code' => strtoupper(trim((string) $row['Account Code *'])), 'bank_name' => trim((string) $row['Bank Name *']), 'account_name' => trim((string) $row['Account Name *']), 'masked_account_number' => trim((string) $row['Masked Account Number *']), 'ifsc_code' => strtoupper(trim((string) $row['IFSC code *']))];
+    }
+
+    private function financeData(string $key, array $row, array $context, int $index, string $actorId, string $batchId): array
+    {
+        $base = ['company_id' => $context['company_id'], 'plant_id' => $context['plant_id'], 'actor_id' => $actorId, 'permissions' => $this->sessions->permissions(request()->user(), request()), 'idempotency_key' => 'excel-centre-'.$batchId.'-'.$index, 'correlation_id' => request()->header('X-Correlation-ID')];
+        $account = fn (string $code): string => (string) (DB::table('chart_accounts')->where('company_id', $context['company_id'])->where('account_code', strtoupper(trim($code)))->where('status', 'ACTIVE')->value('id') ?: abort(422, 'Referenced chart account is not active in the selected company.'));
+        return match ($key) {
+            '28_bank_accounts' => ['upsertBankAccount', $this->bankData($row, $context, $index, $actorId, $batchId), 'bank_account', strtoupper(trim((string) $row['Account Code *']))],
+            '31_overhead_costs' => ['createOverheadPool', $base + ['pool_code' => strtoupper(trim((string) $row['Pool Code *'])), 'name' => trim((string) $row['Name *']), 'expense_account_id' => $account((string) $row['Expense account *']), 'allocation_basis' => strtoupper(trim((string) $row['Allocation Basis *'])), 'rate' => (string) $row['Rate *']], 'overhead_pool', strtoupper(trim((string) $row['Pool Code *']))],
+            '32_fixed_assets' => ['createAsset', $base + ['asset_number' => strtoupper(trim((string) $row['Asset Number *'])), 'name' => trim((string) $row['Name *']), 'category' => trim((string) $row['Category *']), 'acquisition_date' => trim((string) $row['Acquisition Date *']), 'acquisition_cost' => (string) $row['Acquisition Cost *'], 'residual_value' => (string) $row['Residual Value *'], 'useful_life_months' => (int) $row['Useful Life Months *'], 'asset_account_id' => $account((string) $row['Asset account *']), 'depreciation_account_id' => $account((string) $row['Accumulated depreciation account *']), 'depreciation_expense_account_id' => $account((string) $row['Depreciation expense account *'])], 'asset', strtoupper(trim((string) $row['Asset Number *']))],
+            '33_employees' => ['createEmployee', $base + ['employee_number' => strtoupper(trim((string) $row['Employee number *'])), 'name' => trim((string) $row['Name *']), 'department' => trim((string) $row['Department *']), 'monthly_gross' => (string) $row['Monthly gross pay *'], 'monthly_deductions' => (string) $row['Monthly deductions *'], 'expense_account_id' => $account((string) $row['Expense account *']), 'payable_account_id' => $account((string) $row['Payroll payable account *'])], 'employee', strtoupper(trim((string) $row['Employee number *']))],
+            default => ['createPayroll', $base + ['run_number' => strtoupper(trim((string) $row['Run Number *'])), 'period_start' => trim((string) $row['Period Start *']), 'period_end' => trim((string) $row['Period End *']), 'employee_ids' => collect(preg_split('/[|,;]+/', (string) ($row['Employees included *'] ?? '')) ?: [])->map(fn ($code) => DB::table('employees')->where('company_id', $context['company_id'])->where('employee_number', strtoupper(trim((string) $code)))->value('id'))->filter()->values()->all()], 'payroll_run', strtoupper(trim((string) $row['Run Number *']))],
+        };
     }
 
     private function groupRows(array $rows, string $key): array
