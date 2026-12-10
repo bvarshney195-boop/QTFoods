@@ -77,9 +77,9 @@ final class ExcelCentreController
             foreach (ExcelTemplateRegistry::all() as $candidate) {
                 if ($candidate['key'] === 'all_erp_data_formats' || ! $this->hasTemplatePermissions($candidate, $permissions, 'ACTION:EXCEL-CENTRE:DOWNLOAD-TEMPLATE')) continue;
                 $sheet = $spreadsheet->createSheet();
-                $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $candidate['name']), 0, 31));
+                $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 &]/', '', $candidate['name']), 0, 31));
                 foreach ($candidate['headers'] as $column => $header) {
-                    $cell = $sheet->getCellByColumnAndRow($column + 1, 1);
+                    $cell = $sheet->getCell(Coordinate::stringFromColumnIndex($column + 1).'1');
                     $cell->setValueExplicit($header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
                     $cell->getStyle()->getFont()->setBold(true);
                 }
@@ -90,9 +90,9 @@ final class ExcelCentreController
             abort_if($spreadsheet->getSheetCount() === 0, SymfonyResponse::HTTP_FORBIDDEN, 'No permitted Excel formats are available for the consolidated workbook.');
         } else {
             $sheet = $spreadsheet->getActiveSheet();
-            $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $template['name']), 0, 31));
+            $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 &]/', '', $template['name']), 0, 31));
             foreach ($template['headers'] as $column => $header) {
-                $cell = $sheet->getCellByColumnAndRow($column + 1, 1);
+                $cell = $sheet->getCell(Coordinate::stringFromColumnIndex($column + 1).'1');
                 $cell->setValueExplicit($header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
                 $cell->getStyle()->getFont()->setBold(true);
             }
@@ -422,7 +422,7 @@ final class ExcelCentreController
         $this->authorizeTemplate($template, 'ACTION:EXCEL-CENTRE:EXPORT');
         $spreadsheet = new Spreadsheet();
         $writeSheet = function ($sheet, array $definition, array $rows): void {
-            $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 ]/', '', $definition['name']), 0, 31));
+            $sheet->setTitle(substr(preg_replace('/[^A-Za-z0-9 &]/', '', $definition['name']), 0, 31));
             foreach ($definition['headers'] as $i => $header) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).'1', $header, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
             foreach ($rows as $rowIndex => $values) foreach ($values as $i => $value) $sheet->setCellValueExplicit(Coordinate::stringFromColumnIndex($i + 1).($rowIndex + 2), (string) $value, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
             $sheet->freezePane('A2');
@@ -517,9 +517,9 @@ final class ExcelCentreController
         if ($key === '01_customers_suppliers') $issues = array_merge($issues, $this->validatePartyRow($row, $worksheet, $rowNumber));
         if (in_array($key, ['02_brands', '03_items_units', '04_products_skus', '05_recipes', '06_production_steps'], true)) $issues = array_merge($issues, $this->validateProductRow($key, $row, $worksheet, $rowNumber));
         if ($key === '10_purchase_requisition') $issues = array_merge($issues, $this->validateRequisitionRow($row, $worksheet, $rowNumber));
-        if (in_array($key, ['28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll'], true)) $issues = array_merge($issues, $this->validateFinanceRow($key, $row, $worksheet, $rowNumber));
+        if (in_array($key, ['28_bank_accounts', '29_expenses', '30_journal_entries', '31_overhead_costs', '32_fixed_assets', '33_employees', '34_payroll', '35_opening_balances', '36_historical_import'], true)) $issues = array_merge($issues, $this->validateFinanceRow($key, $row, $worksheet, $rowNumber));
         if ($key === '22_sales_leads') $issues = array_merge($issues, $this->validateLeadRow($row, $worksheet, $rowNumber));
-        if (in_array($key, ['23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '25_customer_payments'], true)) $issues = array_merge($issues, $this->validateSalesTransactionRow($key, $row, $worksheet, $rowNumber));
+        if (in_array($key, ['23_sales_orders', '23b_dispatch_delivery_pod', '24_returns_claims', '24b_customer_sales_invoices', '25_customer_payments'], true)) $issues = array_merge($issues, $this->validateSalesTransactionRow($key, $row, $worksheet, $rowNumber));
         if (in_array($key, ['18_demand_plan', '19_production_orders', '20_packing', '21_production_cost'], true)) $issues = array_merge($issues, $this->validateManufacturingRow($key, $row, $worksheet, $rowNumber));
         if (in_array($key, ['11_purchase_orders', '12_gate_entry', '13_grn'], true)) $issues = array_merge($issues, $this->validateProcurementRow($key, $row, $worksheet, $rowNumber));
         if (in_array($key, ['14_stock_count', '15_stock_issue_return', '16_stock_transfer', '17_expiry_disposal'], true)) $issues = array_merge($issues, $this->validateInventoryRow($key, $row, $context, $worksheet, $rowNumber));
@@ -667,6 +667,30 @@ final class ExcelCentreController
         };
         $issues = [];
         foreach ($required as $column) if (trim((string) ($row[$column] ?? '')) === '') $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null];
+        $accountColumns = match ($key) {
+            '30_journal_entries' => ['Ledger account *'],
+            '35_opening_balances' => ['Ledger account *'],
+            '36_historical_import' => ['Ledger account'],
+            '29_expenses' => ['Line Expense account *'],
+            '31_overhead_costs' => ['Expense account *'],
+            '32_fixed_assets' => ['Asset account *', 'Accumulated depreciation account *', 'Depreciation expense account *'],
+            '33_employees' => ['Expense account *', 'Payroll payable account *'],
+            default => [],
+        };
+        $companyId = request()->attributes->get('erp.context')['company_id'] ?? '';
+        foreach ($accountColumns as $column) {
+            $code = strtoupper(trim((string) ($row[$column] ?? '')));
+            if ($code !== '' && ! DB::table('chart_accounts')->where('company_id', $companyId)->where('account_code', $code)->where('status', 'ACTIVE')->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $code, 'error' => 'No active chart account matches this code in the selected company.', 'suggestion' => 'Use an active account from Finance > Chart of Accounts.'];
+        }
+        if ($key === '30_journal_entries') {
+            $period = trim((string) ($row['Accounting period *'] ?? ''));
+            if ($period !== '' && ! DB::table('fiscal_periods')->where('company_id', $companyId)->where('period_code', $period)->where('status', 'OPEN')->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => 'Accounting period *', 'existing_value' => $period, 'error' => 'No open accounting period matches this code.', 'suggestion' => 'Use an open fiscal period from Finance > Periods.'];
+        }
+        if (in_array($key, ['35_opening_balances', '36_historical_import'], true)) {
+            $dateColumn = $key === '35_opening_balances' ? 'Opening Date *' : 'Posting Date *';
+            $date = trim((string) ($row[$dateColumn] ?? ''));
+            if ($date !== '' && ! DB::table('fiscal_periods')->where('company_id', $companyId)->where('starts_on', '<=', $date)->where('ends_on', '>=', $date)->where('status', 'OPEN')->exists()) $issues[] = ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $dateColumn, 'existing_value' => $date, 'error' => 'No open accounting period contains this date.', 'suggestion' => 'Use a date inside an open fiscal period.'];
+        }
         return $issues;
     }
 
@@ -684,6 +708,7 @@ final class ExcelCentreController
             '23_sales_orders' => ['Order Number *', 'Customer *', 'Order Date *', 'Requested Delivery Date *', 'Item *', 'Unit of measure *', 'Quantity *'],
             '23b_dispatch_delivery_pod' => ['Shipment Number *', 'Sales Order Number *', 'Dispatch Date *', 'Vehicle Number *', 'Item (SKU) *', 'Dispatched Quantity *'],
             '24_returns_claims' => ['Claim Number *', 'Shipment *', 'Claim Type *', 'Requested Resolution *', 'Reason *', 'Shipment line *', 'Quantity *'],
+            '24b_customer_sales_invoices' => ['Invoice Number *', 'Invoice Date *', 'Due Date *', 'Customer *', 'Item (SKU) *', 'Unit of measure *', 'Quantity *', 'Unit Price *', 'Tax Rate % *', 'Invoice Total *'],
             default => ['Receipt Number *', 'Customer *', 'Receipt Date *', 'Payment Method *', 'Bank Reference *', 'Total Amount *', 'Allocation Invoice *', 'Allocation Amount *'],
         };
         return collect($required)->filter(fn (string $column): bool => trim((string) ($row[$column] ?? '')) === '')->map(fn (string $column): array => ['worksheet' => $worksheet, 'row' => $rowNumber, 'column' => $column, 'existing_value' => $row[$column] ?? null, 'error' => 'Required value is missing.', 'suggestion' => null])->values()->all();
