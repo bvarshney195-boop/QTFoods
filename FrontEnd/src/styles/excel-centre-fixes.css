@@ -1,0 +1,9 @@
+.excel-icon{display:block;width:17px;height:17px;flex:0 0 auto}
+.excel-kpi-icon .excel-icon,.excel-tab-icon .excel-icon{width:19px;height:19px}
+.excel-help-icon .excel-icon{width:16px;height:16px}
+.excel-secure{display:inline-flex;align-items:center;gap:6px}
+.excel-toast{position:sticky;top:8px;z-index:20;display:flex;align-items:center;gap:10px;min-height:42px;margin:0 0 15px;padding:0 12px;border:1px solid;border-radius:10px;box-shadow:var(--shadow-float);font-size:12px;font-weight:700}
+.excel-toast.error{border-color:#F0C9C6;background:#FFF5F4;color:#A63D38}.excel-toast.success{border-color:#B9DFC8;background:#F0FBF4;color:#176B43}.excel-toast-mark{display:grid;place-items:center;width:21px;height:21px;border-radius:50%;background:currentColor;color:#fff;font-size:12px}.excel-toast button{margin-left:auto;border:0;background:transparent;color:inherit;font-size:19px;cursor:pointer}
+.excel-table-tools{display:flex;gap:9px;margin:-3px 0 15px}.excel-table-tools input,.excel-table-tools select{min-height:38px;border:1px solid #CFE1D8;border-radius:9px;background:#FBFDFC;color:var(--text);padding:0 11px;font:inherit;font-size:11px}.excel-table-tools input{flex:1}.excel-table-tools select{min-width:190px}
+.excel-action-bar button:disabled,.excel-table-card button:disabled{opacity:.48;cursor:not-allowed;filter:grayscale(.25);box-shadow:none}.excel-action-bar .primary:disabled{background:#AFC4BA;border-color:#AFC4BA;color:#F4F8F6}
+@media(max-width:620px){.excel-table-tools{flex-direction:column}.excel-table-tools select{min-width:0}}
